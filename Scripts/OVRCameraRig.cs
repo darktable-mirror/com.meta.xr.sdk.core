@@ -332,7 +332,7 @@ public class OVRCameraRig : MonoBehaviour
         if (!useFixedUpdateForTracking)
             UpdateAnchors(true, true);
 
-#if DEVELOPMENT_BUILD || UNITY_EDITOR
+#if UNITY_EDITOR || DEBUG || UNITY_ENABLE_CHECKS
         CheckForAnchorsInParent();
 #endif
     }
@@ -412,25 +412,31 @@ public class OVRCameraRig : MonoBehaviour
             }
             else
             {
-                Vector3 leftEyePosition = Vector3.zero;
-                Vector3 rightEyePosition = Vector3.zero;
-                Quaternion leftEyeRotation = Quaternion.identity;
-                Quaternion rightEyeRotation = Quaternion.identity;
+                // Unity's XR display applies each eye's pose relative to the head on top of the camera
+                // transform, so an eye camera must carry the head pose, not its eye's. The eye anchors
+                // always take the head rotation: with useForwardHeadPose the eye rotation carries the screen tilt.
+                if (usePerEyeCameras)
+                {
+                    leftEyeAnchor.localPosition = centerEyeAnchor.localPosition;
+                    rightEyeAnchor.localPosition = centerEyeAnchor.localPosition;
+                }
+                else
+                {
+                    Vector3 leftEyePosition = Vector3.zero;
+                    Vector3 rightEyePosition = Vector3.zero;
 
-                if (OVRNodeStateProperties.GetNodeStatePropertyVector3(Node.LeftEye, NodeStatePropertyType.Position,
-                        OVRPlugin.Node.EyeLeft, OVRPlugin.Step.Render, out leftEyePosition))
-                    leftEyeAnchor.localPosition = leftEyePosition;
-                if (OVRNodeStateProperties.GetNodeStatePropertyVector3(Node.RightEye, NodeStatePropertyType.Position,
-                        OVRPlugin.Node.EyeRight, OVRPlugin.Step.Render, out rightEyePosition))
-                    rightEyeAnchor.localPosition = rightEyePosition;
-                if (OVRNodeStateProperties.GetNodeStatePropertyQuaternion(Node.LeftEye,
-                        NodeStatePropertyType.Orientation, OVRPlugin.Node.EyeLeft, OVRPlugin.Step.Render,
-                        out leftEyeRotation))
-                    leftEyeAnchor.localRotation = leftEyeRotation;
-                if (OVRNodeStateProperties.GetNodeStatePropertyQuaternion(Node.RightEye,
-                        NodeStatePropertyType.Orientation, OVRPlugin.Node.EyeRight, OVRPlugin.Step.Render,
-                        out rightEyeRotation))
-                    rightEyeAnchor.localRotation = rightEyeRotation;
+                    if (OVRNodeStateProperties.GetNodeStatePropertyVector3(Node.LeftEye,
+                            NodeStatePropertyType.Position, OVRPlugin.Node.EyeLeft, OVRPlugin.Step.Render,
+                            out leftEyePosition))
+                        leftEyeAnchor.localPosition = leftEyePosition;
+                    if (OVRNodeStateProperties.GetNodeStatePropertyVector3(Node.RightEye,
+                            NodeStatePropertyType.Position, OVRPlugin.Node.EyeRight, OVRPlugin.Step.Render,
+                            out rightEyePosition))
+                        rightEyeAnchor.localPosition = rightEyePosition;
+                }
+
+                leftEyeAnchor.localRotation = centerEyeAnchor.localRotation;
+                rightEyeAnchor.localRotation = centerEyeAnchor.localRotation;
             }
         }
 

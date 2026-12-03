@@ -43,7 +43,7 @@ namespace Meta.XR.EnvironmentDepth
     /// </summary>
     /// <remarks>
     /// Enabling this class will allow you to make depth textures available from the system asynchronously.
-    /// For more information, see [Depth API Overview](https://developers.meta.com/horizon/documentation/unity/unity-depthapi-overview).
+    /// For more information, see [Depth API Overview](https://developers.meta.com/vr/documentation/unity/unity-depthapi-overview).
     /// <example> Enabling depth textures:
     /// <code><![CDATA[
     /// [SerializeField] private EnvironmentDepthManager _environmentDepthManager;
@@ -132,6 +132,14 @@ namespace Meta.XR.EnvironmentDepth
 
         private static IDepthProvider provider => _provider ??= CreateProvider();
 
+        // The provider holds the XR subsystems of the session that created it. Without a domain
+        // reload it would outlive that session and keep reading the destroyed subsystems.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetProvider()
+        {
+            _provider = null;
+        }
+
         [NotNull]
         private static IDepthProvider CreateProvider()
         {
@@ -197,7 +205,7 @@ namespace Meta.XR.EnvironmentDepth
         /// If set to true, hands will be removed from the depth texture.
         /// </summary>
         /// <remarks>
-        /// For more information, see [Hands Removal](https://developers.meta.com/horizon/documentation/unity/unity-depthapi-hands-removal).
+        /// For more information, see [Hands Removal](https://developers.meta.com/vr/documentation/unity/unity-depthapi-hands-removal).
         /// </remarks>
         public bool RemoveHands
         {

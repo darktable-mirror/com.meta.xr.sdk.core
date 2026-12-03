@@ -56,11 +56,10 @@ namespace Meta.XR.Editor
 
         internal static class Steps
         {
-            // Bare titles — the wizard prefixes "Step N: " dynamically so the firewall step
-            // (Windows-only) doesn't leave a numbering gap on macOS.
+            // Bare titles — the wizard prefixes "Step N: " dynamically so a skipped step doesn't
+            // leave a numbering gap.
             public const string SelectServiceProvider = "Select your service provider";
             public const string InstallAndSetup = "Install and set up AI tools";
-            public const string ConfigureFirewall = "Allow local network connections (Windows Firewall)";
             public const string InstallSkills = "Install project-level skills";
             public const string ReviewProjectSetup = "Review Project Setup Tool";
         }
@@ -92,21 +91,8 @@ namespace Meta.XR.Editor
         {
             public const string InstallMcpProxy = "Install Meta XR Operator MCP Proxy";
             public const string InstallXROperator = "Install Meta XR Operator (via Meta VR CLI)";
-            public const string InstallBridge = "Install AI Agent Bridge";
+            public const string EnableBridge = "Enable AI Agent Bridge";
             public const string ValidateBridgeConnection = "Validate AI Agent Bridge and Meta XR Operator Connection";
-            public const string ConfigureFirewall = "Allow local network connections (Windows Firewall)";
-        }
-
-        internal static class Firewall
-        {
-            public const string Description =
-                "On Windows, the firewall blocks inbound connections from devices on your network. " +
-                "Add a one-time rule so your Quest headset can reach the AI Tools servers running in this " +
-                "Editor. You'll see a single Windows admin (UAC) prompt; after that it persists across sessions.";
-            public const string ConfigureButton = "Configure Windows Firewall";
-            public const string Configuring = "Configuring Windows Firewall";
-            public const string Configured = "Windows Firewall allows local network connections";
-            public const string NotConfigured = "Windows Firewall is not configured for local network connections";
         }
 
         internal static class Device
@@ -198,10 +184,10 @@ namespace Meta.XR.Editor
                 "Meta XR Operator is installed through the Meta VR CLI (metavr). " +
                 "Your AI assistant connects to metavr's MCP server, which exposes the XR Operator " +
                 "runtime tools for inspecting and interacting with your running app.";
-            public const string InstallBridge =
-                "Enable AI-powered features for Runtime Optimizer, Immersive Debugger, and Hands Optimizer " +
-                "by installing the AI Agent Bridge, which lets your AI coding assistant communicate with Meta XR SDK. " +
-                "This window will update automatically once the bridge is installed.";
+            public const string EnableBridge =
+                "Turn on AI-powered features for Runtime Optimizer, Immersive Debugger, and Hands Optimizer " +
+                "by enabling the AI Agent Bridge, which lets your AI coding assistant communicate with Meta XR SDK. " +
+                "This window will update automatically once the bridge is enabled.";
             public const string ConnectAssistant =
                 "Run this command in your system terminal to configure the connection between your AI coding assistant and Meta XR SDK.";
             public const string VerifyConnection =
@@ -209,19 +195,20 @@ namespace Meta.XR.Editor
                 "your AI coding assistant. If the status doesn't update after a few seconds, " +
                 "click \"Verify connection\" to check manually.";
             public const string AdvancedSettings =
-                "Customize proxy configuration, installation paths, and connection settings.";
+                "Choose how your AI coding assistant connects to XR Operator.";
             public const string ActivateSection =
                 "Activate XR Operator to register the OpenXR API layer. " +
                 "This enables your AI agent to interact with your XR application at runtime.";
             public const string SkillsSection =
-                "For \"Meta XR Operator creation\", install project-level skills so your AI coding assistant " +
-                "has XR workflow guidance when it runs from your project folder. You can skip this step " +
+                "Skills bundled with the Meta XR SDK. Install them so your AI coding assistant has " +
+                "XR workflow guidance when it runs from your project folder. You can skip this step " +
                 "if you're only using \"AI-powered XR tools\".";
         }
 
         internal static class Buttons
         {
-            public const string InstallBridge = "Install AI Agent Bridge";
+            public const string EnableBridge = "Enable AI Agent Bridge";
+            public const string BridgeAdvancedSettings = "Advanced settings";
             public const string InstallMcpProxy = "Install MCP Proxy";
             public const string ReinstallMcpProxy = "Reinstall MCP Proxy";
             public const string UpdateMcpProxy = "Update MCP Proxy";
@@ -232,8 +219,7 @@ namespace Meta.XR.Editor
             public const string UpdateXROperator = "Update XR Operator";
             public const string SetupServiceFormat = "Setup {0}";
             public const string RunCommand = "Run Command";
-            public const string RunCommandBridgeDisabledTooltip = "Install AI Agent Bridge in Step 1 first";
-            public const string RunCommandProxyDisabledTooltip = "Install Meta XR Operator in Step 1 first";
+            public const string RunCommandProxyDisabledTooltip = "Install Meta XR Operator first";
             public const string VerifyConnection = "Verify connection";
             public const string AdvancedSettingsShow = "Open advanced settings";
             public const string AdvancedSettingsHide = "Hide advanced settings";
@@ -251,8 +237,8 @@ namespace Meta.XR.Editor
 
         internal static class ConnectionStatus
         {
-            public const string BridgeInstalled = "AI Agent Bridge installed";
-            public const string BridgeNotInstalled = "AI Agent Bridge is not installed";
+            public const string BridgeEnabled = "AI Agent Bridge enabled";
+            public const string BridgeNotEnabled = "AI Agent Bridge is not enabled";
             public const string ProxyInstalled = "MCP Proxy installed";
             public const string ProxyNotInstalled = "MCP Proxy is not installed";
             // Kept close in length to the ProxyInstalled/ProxyNotInstalled strings these replace —
@@ -271,7 +257,7 @@ namespace Meta.XR.Editor
 
         internal static class Processing
         {
-            public const string Installing = "Installing";
+            public const string EnablingBridge = "Enabling AI Agent Bridge";
             public const string InstallingProxy = "Installing MCP Proxy";
             public const string InstallingXROperator = "Installing XR Operator";
             // Covers the whole one-click State-A action (CLI install, then XR Operator). Named for
@@ -369,6 +355,42 @@ namespace Meta.XR.Editor
             public const string InstalledFormat = "Installed {0} Meta XR Operator skills at {1}";
         }
 
+        internal static class GitHubSkills
+        {
+            public const string SectionTitle = "Meta Quest skills from GitHub";
+            public const string Description =
+                "Unity and Meta Quest skills published to the meta-quest/agentic-tools repository.";
+            public const string RepoLinkText = "Browse the skills on GitHub";
+            public const string Loading = "Loading skills from GitHub...";
+            public const string Installing = "Installing skills";
+            public const string ImportAllFormat = "Import {0} Unity skills";
+            public const string ImportOne = "Import 1 Unity skill";
+            public const string UpdateAllFormat = "Update {0} Unity skills";
+            public const string UpdateOne = "Update 1 Unity skill";
+            public const string InstalledCountFormat = "{0} Unity skills installed";
+            public const string InstalledCountOne = "1 Unity skill installed";
+            public const string MoreInfoShow = "More info";
+            public const string MoreInfoHide = "Hide details";
+            public const string ExpandDescription = "...";
+            public const string ExpandDescriptionTooltip = "Show the full description";
+            public const string CollapseDescription = "Less";
+            public const string CollapseDescriptionTooltip = "Show less";
+            public const string Refresh = "Refresh";
+            public const string RefreshTooltip =
+                "Re-download the catalog from GitHub so Update reflects the latest published skills.";
+            public const string ShowAllSkills = "Show skills for all platforms";
+            public const string SelectAll = "Select all";
+            public const string SelectNone = "Select none";
+            public const string InstallSelectedFormat = "Install selected ({0})";
+            public const string InstalledResultFormat = "Installed {0} skills at {1}";
+            public const string InstalledResultOneFormat = "Installed 1 skill at {0}";
+            public const string NoneFound = "No skills found in the repository.";
+            public const string LoadFailedFormat = "Could not load skills from GitHub: {0}";
+            public const string InstallFailedFormat = "Could not install skills: {0}";
+            public const string InstallPartialFormat =
+                "Installed {0} of {1} skills at {2}. Could not install {3}";
+        }
+
         internal static class Errors
         {
             public const string ProxyInstallFailed = "Could not install the MCP proxy binary.";
@@ -416,17 +438,18 @@ namespace Meta.XR.Editor
 
         internal static class Links
         {
-            public const string QuickStartUrl = "https://developers.meta.com/horizon/documentation/unity/meta-xr-operator/getting-started/";
-            public const string MetaXROperatorLearnMoreUrl = "https://developers.meta.com/horizon/documentation/unity/meta-xr-operator/";
-            public const string RuntimeOptimizerLearnMoreUrl = "https://developers.meta.com/horizon/documentation/unity/unity-quest-runtime-optimizer/";
-            public const string ImmersiveDebuggerLearnMoreUrl = "https://developers.meta.com/horizon/documentation/unity/immersivedebugger-overview/";
-            public const string HandsOnlyOptimizerLearnMoreUrl = "https://developers.meta.com/horizon/documentation/unity/hands-optimizer/";
+            public const string QuickStartUrl = "https://developers.meta.com/vr/documentation/unity/meta-xr-operator/getting-started/";
+            public const string MetaXROperatorLearnMoreUrl = "https://developers.meta.com/vr/documentation/unity/meta-xr-operator/";
+            public const string RuntimeOptimizerLearnMoreUrl = "https://developers.meta.com/vr/documentation/unity/unity-quest-runtime-optimizer/";
+            public const string ImmersiveDebuggerLearnMoreUrl = "https://developers.meta.com/vr/documentation/unity/immersivedebugger-overview/";
+            public const string HandsOnlyOptimizerLearnMoreUrl = "https://developers.meta.com/vr/documentation/unity/device-readiness/";
             public const string OpenCodeMcpDocsUrl = "https://opencode.ai/docs/mcp-servers/";
 
             // Must match the landed Welcome card destinations (WelcomeSettings.MetaVrCliDownloadUrl /
             // MetaVrCliDocsUrl) so both entry points send developers to the same instructions.
             public const string MetaVrCliDownloadUrl = "https://github.com/meta-quest/agentic-tools#prerequisites";
             public const string MetaVrCliDocsUrl = "https://github.com/meta-quest/agentic-tools#metavr-cli-quick-reference";
+            public const string AgenticToolsSkillsUrl = "https://github.com/meta-quest/agentic-tools/tree/main/skills";
         }
     }
 }

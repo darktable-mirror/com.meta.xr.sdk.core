@@ -3632,8 +3632,15 @@
     margin-bottom: var(--rlds-spacing-xs);
 }
 
+.rlds-code-block-view__body {
+    flex-direction: row;
+    align-items: flex-start;
+}
+
 .rlds-code-block-view__scroll {
     max-height: 264px;
+    flex-grow: 1;
+    flex-shrink: 1;
 }
 
 .rlds-code-block-view__code {
@@ -3649,18 +3656,35 @@
 }
 
 .rlds-code-block-view__copy {
+    margin-left: var(--rlds-spacing-xs);
+}
+
+/* ========================================
+   Copy Button
+   ======================================== */
+
+.rlds-copy-button--icon-only {
+    flex-shrink: 0;
+    width: var(--rlds-button-xsmall-height);
+    min-width: var(--rlds-button-xsmall-height);
+    padding: var(--rlds-spacing-3xs);
+    justify-content: center;
     background-color: var(--rlds-surface-secondary-background);
     border-width: 1px;
     border-color: var(--rlds-border-card);
     border-radius: var(--rlds-radius-xs);
 }
 
-.rlds-code-block-view__copy:hover {
+.rlds-copy-button--icon-only:hover {
     background-color: var(--rlds-surface-secondary-background);
     border-color: var(--rlds-border-card);
 }
 
-.rlds-code-block-view__copy--copied .rlds-button-icon--left {
+.rlds-copy-button--icon-only .rlds-button-icon--left {
+    margin-right: 0;
+}
+
+.rlds-copy-button--copied .rlds-button-icon--left {
     -unity-background-image-tint-color: var(--rlds-icon-positive);
 }
 

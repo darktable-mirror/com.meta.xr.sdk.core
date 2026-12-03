@@ -111,7 +111,7 @@ public static class OVRProjectSetup
     internal static readonly ToolDescriptor ToolDescriptor = new()
     {
         Name = PublicName,
-        DisplayName = "Project setup tool",
+        DisplayName = PublicName,
         MenuDescription = "Configure your Unity project for XR development",
         MqdhCategoryId = "482296384788650",
         Color = BrightGray,

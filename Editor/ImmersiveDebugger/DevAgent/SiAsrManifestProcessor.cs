@@ -20,6 +20,7 @@
 
 using System;
 using System.IO;
+using System.Text;
 using System.Xml;
 using UnityEditor.Android;
 using UnityEngine;
@@ -42,8 +43,9 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent.Editor
         private const string SiPackage = "com.oculus.systemintelligence";
         private const string OverlayKeyboardFeature = "oculus.software.overlay_keyboard";
 
-        // Run after OVRGradleGeneration (order 3) so the manifest is fully emitted before patching.
-        public int callbackOrder => 10;
+        // Must run after OVRGradleGeneration (order 99999, or 3 with PRIORITIZE_OCULUS_XR_SETTINGS): its
+        // manifest patch removes oculus.software.overlay_keyboard whenever "Requires System Keyboard" is off.
+        public int callbackOrder => 100000;
 
         public void OnPostGenerateGradleAndroidProject(string path)
         {
@@ -106,9 +108,19 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent.Editor
                 return;
             }
 
-            var settings = new XmlWriterSettings { NewLineChars = "\n", Indent = true };
-            using var writer = XmlWriter.Create(manifestPath, settings);
-            doc.Save(writer);
+            // Runs last, so it decides the final formatting; keep it identical to OVRManifestPreprocessor's.
+            var newLine = File.ReadAllText(manifestPath).Contains("\r\n") ? "\r\n" : "\n";
+            var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            var settings = new XmlWriterSettings { NewLineChars = newLine, Indent = true, Encoding = encoding };
+            using (var writer = XmlWriter.Create(manifestPath, settings))
+            {
+                doc.Save(writer);
+            }
+
+            if (!File.ReadAllText(manifestPath, encoding).EndsWith("\n"))
+            {
+                File.AppendAllText(manifestPath, newLine, encoding);
+            }
         }
 
         private static bool EnsureRecordAudio(XmlDocument doc, XmlElement manifest, string androidNs)

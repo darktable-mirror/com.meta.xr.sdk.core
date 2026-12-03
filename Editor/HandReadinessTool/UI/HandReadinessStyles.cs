@@ -79,6 +79,7 @@ namespace Meta.HandReadinessTool.Editor.UI
             public const string Themed = "hrt-themed-icon";
             public const string ThemedSecondary = "hrt-themed-icon--secondary";
             public const string ThemedPositive = "hrt-themed-icon--positive";
+            public const string ThemedNegative = "hrt-themed-icon--negative";
         }
 
         public static class Priority
@@ -190,7 +191,6 @@ namespace Meta.HandReadinessTool.Editor.UI
             public const string Row = "hrt-resume-banner__row";
             public const string Description = "hrt-resume-banner__description";
             public const string Copy = "hrt-resume-copy";
-            public const string CopyCopied = "hrt-resume-copy--copied";
         }
     }
 }

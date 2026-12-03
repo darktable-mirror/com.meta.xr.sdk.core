@@ -454,6 +454,49 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     private static bool _wasHmdPresent = false;
 
 
+    // Entering play mode with "Enter Play Mode Options" set to skip the domain reload keeps every
+    // static from the last play session. The XR session those values describe is gone, so a stale
+    // Initialized passthrough state would stop passthrough from ever being initialized again.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStaticsForNewPlaySession()
+    {
+        display = null;
+        tracker = null;
+        boundary = null;
+        metrics = null;
+        OVRManagerinitialized = false;
+        _isHmdPresentCacheFrame = -1;
+        _isHmdPresent = false;
+        _wasHmdPresent = false;
+        _hasVrFocusCached = false;
+        _hasVrFocus = false;
+        _hadVrFocus = false;
+        _hadInputFocus = true;
+        _isSystemHeadsetThemeCached = false;
+        _cachedSystemHeadsetTheme = SystemHeadsetTheme.Dark;
+        _readOnlyControllerDrivenHandPosesType = ControllerDrivenHandPosesType.None;
+        _isUserPresentCached = false;
+        _isUserPresent = false;
+        _wasUserPresent = false;
+        prevAudioOutIdIsCached = false;
+        prevAudioInIdIsCached = false;
+        prevAudioOutId = string.Empty;
+        prevAudioInId = string.Empty;
+        wasPositionTracked = false;
+        eventDataBuffer = new OVRPlugin.EventDataBuffer();
+        multipleMainCameraWarningPresented = false;
+        suppressUnableToFindMainCameraMessage = false;
+        lastFoundMainCamera = null;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || OVR_ANDROID_MRC
+        suppressDisableMixedRealityBecauseOfNoMainCameraWarning = false;
+#endif
+        _passthroughInitializationState = new Observable<PassthroughInitializationState>(
+            PassthroughInitializationState.Unspecified,
+            newValue => OnPassthroughInitializedStateChange?.Invoke(newValue ==
+                                                                    PassthroughInitializationState.Initialized));
+        _passthroughCapabilities = default;
+    }
+
 
 
     /// <summary>
@@ -2567,7 +2610,10 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 #endif
 
         bool isDevelopment = false;
-#if DEVELOPMENT_BUILD
+        // Reconstructs historic bare DEVELOPMENT_BUILD (dev-player-only): pre-6.6, DEBUG was
+        // auto-injected for UNITY_EDITOR || DEVELOPMENT_BUILD, so (DEBUG && !UNITY_EDITOR)
+        // == DEVELOPMENT_BUILD; on 6.6+, UNITY_ENABLE_CHECKS covers checks-enabled players.
+#if (UNITY_ENABLE_CHECKS || DEBUG) && !UNITY_EDITOR
         isDevelopment = true;
 #endif
         bool enableMetrics = isDevelopment ? enableCoreMetricsDevelopment : enableCoreMetricsRelease;
@@ -2732,6 +2778,45 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         SetCurrentXRDevice();
     }
 
+    /// <summary>
+    /// Smallest eye-texture resolution dynamic resolution may fall to, in allocated-texture pixels.
+    /// </summary>
+    /// <remarks>
+    /// minDynamicResolutionScale is a fraction of NATIVE resolution but the result is compared
+    /// against the allocated eye texture, so it must be divided by the scale actually allocated,
+    /// not by maxDynamicResolutionScale. Those match on the normal path; they diverge when an app
+    /// sets its own eyeTextureResolutionScale, which does not reallocate (T201978687).
+    /// </remarks>
+    internal static OVRPlugin.Sizei ComputeDynamicResolutionFloor(
+        int eyeTextureWidth,
+        int eyeTextureHeight,
+        float minDynamicResolutionScale,
+        float maxDynamicResolutionScale,
+        float allocatedResolutionScale)
+    {
+        if (allocatedResolutionScale <= 0.0f)
+        {
+            // Not yet initialized (pause/resume). Fall back to the scale the allocation would
+            // have used instead of dividing by zero.
+            allocatedResolutionScale = maxDynamicResolutionScale;
+        }
+
+        // An app may allocate below its own minDynamicResolutionScale, making the ratio exceed 1.
+        // Left unclamped that yields a renderViewportScale above 1.0, i.e. a viewport reading
+        // outside the eye texture.
+        float floorFraction = minDynamicResolutionScale / allocatedResolutionScale;
+        if (floorFraction > 1.0f)
+        {
+            floorFraction = 1.0f;
+        }
+
+        return new OVRPlugin.Sizei
+        {
+            w = (int)(eyeTextureWidth * floorFraction),
+            h = (int)(eyeTextureHeight * floorFraction)
+        };
+    }
+
     private void Update()
     {
         //Only if we're using the XR SDK do we have to check if OVRManager isn't yet initialized, and init it.
@@ -2822,10 +2907,14 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     currentScaledResolution.h - _pixelStepPerFrame,
                     currentScaledResolution.h + _pixelStepPerFrame);
 
-                OVRPlugin.Sizei minResolution = new OVRPlugin.Sizei {
-                    w = (int)(XRSettings.eyeTextureWidth * minDynamicResolutionScale / maxDynamicResolutionScale),
-                    h = (int)(XRSettings.eyeTextureHeight * minDynamicResolutionScale / maxDynamicResolutionScale)
-                };
+                // Floor is relative to the allocated eye texture, not maxDynamicResolutionScale
+                // (T201978687) -- see ComputeDynamicResolutionFloor.
+                OVRPlugin.Sizei minResolution = ComputeDynamicResolutionFloor(
+                    XRSettings.eyeTextureWidth,
+                    XRSettings.eyeTextureHeight,
+                    minDynamicResolutionScale,
+                    maxDynamicResolutionScale,
+                    XRSettings.eyeTextureResolutionScale);
 
                 int targetWidth = Mathf.Clamp(recommendedResolution.w, minResolution.w, XRSettings.eyeTextureWidth);
                 int targetHeight = Mathf.Clamp(recommendedResolution.h, minResolution.h, XRSettings.eyeTextureHeight);

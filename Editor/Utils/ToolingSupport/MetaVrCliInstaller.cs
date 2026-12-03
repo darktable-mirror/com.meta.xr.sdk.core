@@ -22,16 +22,17 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using Meta.XR.Guides.Editor.SdkUpgrader;
 using UnityEditor;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 
-namespace Meta.XR.Guides.Editor.Welcome
+namespace Meta.XR.Editor.ToolingSupport
 {
+    // Runs the public metavr CLI installer (which also upgrades an existing install) for the editor
+    // tools that offer a one-click install.
     internal static class MetaVrCliInstaller
     {
-        private const string InstallerUrl = "https://developers.meta.com/horizon/install-cli/";
+        private const string InstallerUrl = "https://developers.meta.com/vr/install-cli/";
         private const int InstallTimeoutMs = 5 * 60 * 1000;
 
         private static SynchronizationContext _mainThread;
@@ -134,21 +135,21 @@ namespace Meta.XR.Guides.Editor.Welcome
         private static void Complete(bool processSucceeded, string error)
         {
             IsInstalling = false;
-            SdkUpgraderData.ResetCliVersionProbe();
+            MetaVrCli.ResetVersionProbe();
 
             if (!processSucceeded)
             {
-                Debug.LogError($"[Welcome] Meta VR CLI installation failed: {error}");
+                Debug.LogError($"[MetaVrCli] Meta VR CLI installation failed: {error}");
             }
-            else if (SdkUpgraderData.FindMetaVrCliBinary() == null)
+            else if (MetaVrCli.FindBinary() == null)
             {
                 Debug.LogError(
-                    "[Welcome] Meta VR CLI installer completed, but the metavr binary could not be found. " +
+                    "[MetaVrCli] Meta VR CLI installer completed, but the metavr binary could not be found. " +
                     "Open the Meta VR CLI documentation for manual installation steps.");
             }
             else
             {
-                Debug.Log("[Welcome] Meta VR CLI installed successfully.");
+                Debug.Log("[MetaVrCli] Meta VR CLI installed successfully.");
             }
 
             StateChanged?.Invoke();

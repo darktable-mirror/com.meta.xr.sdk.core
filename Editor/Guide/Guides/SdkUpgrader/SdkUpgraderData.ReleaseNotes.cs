@@ -36,7 +36,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         private const int MaxReleasesShown = 6;
         private const int MaxVersionsFetched = 20;
         private const int MaxHighlightsPerVersion = 6;
-        private const string ChangelogBaseUrl = "https://developers.meta.com/horizon/changelog/package/";
+        private const string ChangelogBaseUrl = "https://developers.meta.com/vr/changelog/package/";
 
         // Public Dev Center release-notes hub. Its SSR HTML embeds a Relay payload whose changelog-entry
         // nodes carry the AI-generated `summary`, exposed tokenlessly in the release-notes page's SSR
@@ -46,7 +46,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         // any given package readily ages off it (e.g. Core once newer non-Unity products publish).
         // TODO: replace with a first-class Dev Center changelog API that emits the summary field directly.
         private const string ReleaseNotesHubPathUrl =
-            "https://developers.meta.com/horizon/release-notes/?path=";
+            "https://developers.meta.com/vr/release-notes/?path=";
 
         private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
 

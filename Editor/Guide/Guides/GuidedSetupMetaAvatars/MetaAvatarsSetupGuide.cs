@@ -35,13 +35,13 @@ namespace Meta.XR.Guides.Editor
     internal class MetaAvatarsSetupGuide : GuidedSetup
     {
         private const string AppIDRetrieveDocURL = "https://developer.oculus.com/documentation/unity/unity-platform-entitlements/#retrieve-the-appid-from-the-developer-portal";
-        private const string DataUseDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-app-config#enable-app-to-access-meta-avatars";
-        private const string ProjectConfigDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-config-project#configuring-your-project";
-        private const string AvatarLoadingDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-config-project#configuring-your-project";
-        private const string OtherIssuesDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-config-project#configuring-your-project";
-        private const string CrossPlayDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-cross-play";
-        private const string BestPracticesDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-load-avatars#best-practices-on-loading-user-created-avatar";
-        private const string DesignGreatExpDocURL = "https://developers.meta.com/horizon/documentation/unity/meta-avatars-best-practices/";
+        private const string DataUseDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-app-config#enable-app-to-access-meta-avatars";
+        private const string ProjectConfigDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-config-project#configuring-your-project";
+        private const string AvatarLoadingDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-config-project#configuring-your-project";
+        private const string OtherIssuesDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-config-project#configuring-your-project";
+        private const string CrossPlayDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-cross-play";
+        private const string BestPracticesDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-load-avatars#best-practices-on-loading-user-created-avatar";
+        private const string DesignGreatExpDocURL = "https://developers.meta.com/vr/documentation/unity/meta-avatars-best-practices/";
 
         private static GuideWindow _window;
 

@@ -19,8 +19,12 @@
  */
 
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine.UIElements;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Editor.UserInterface.RLDS;
+using Meta.XR.Guides.Editor.SdkUpgrader;
 using TextureContent = Meta.XR.Editor.UserInterface.TextureContent;
 
 namespace Meta.HandReadinessTool.Editor.UI
@@ -32,10 +36,9 @@ namespace Meta.HandReadinessTool.Editor.UI
     /// - Standard check (regex-only) — runs the heuristic config + code-pattern scan.
     /// - AI-powered check — adds AI analysis, requires an AI service provider.
     ///
-    /// Next is disabled until the user picks one. The choice flows out via
-    /// <paramref name="useAI"/> on the `onNext` callback so the parent window
-    /// can route AI users to the Project Description screen and Standard users
-    /// straight to Scanning.
+    /// Next is disabled until the user picks one. The choice is reported immediately through
+    /// `onSelectionChanged` so the parent can persist it across navigation, then confirmed through
+    /// `onNext` to route AI users to Project Description and Standard users to Scanning.
     /// </summary>
     public static class CheckTypeScreen
     {
@@ -45,7 +48,7 @@ namespace Meta.HandReadinessTool.Editor.UI
 
         // External docs surfaced from the "How it works" accordion's "Read more" link.
         private const string DeviceReadinessDocsUrl =
-            "https://developers.meta.com/horizon/documentation/unity/device-readiness";
+            "https://developers.meta.com/vr/documentation/unity/device-readiness";
 
         // External-link glyph (Meta generic icon) for the "Read more" affordance.
         private static readonly TextureContent ExternalLinkIcon =
@@ -64,15 +67,24 @@ namespace Meta.HandReadinessTool.Editor.UI
         /// </param>
         /// <param name="onBack">Invoked when the Back button is clicked.</param>
         /// <param name="onNext">Invoked when Next is clicked, with the selected `useAI` flag.</param>
+        /// <param name="onCliCommandCopied">
+        /// Invoked when the metavr CLI command is copied: true for the update command, false for the
+        /// install one-liner.
+        /// </param>
+        /// <param name="onSelectionChanged">
+        /// Invoked whenever a card is selected, including re-selecting the current card.
+        /// </param>
         /// <returns>A <see cref="VisualElement"/> containing the complete check-type screen.</returns>
         public static VisualElement Create(
             bool? initialUseAI,
             Action onBack,
             Action<bool> onNext,
-            Func<string> buildAiPrompt = null,
             Action<bool> onHowItWorksToggled = null,
             Action<bool> onRunItYourselfToggled = null,
-            Action onPromptCopied = null)
+            Action<bool> onCliCommandCopied = null,
+            Action onSkillCommandCopied = null,
+            Action onPromptCopied = null,
+            Action<bool> onSelectionChanged = null)
         {
             var container = new VisualElement();
             container.style.flexGrow = 1;
@@ -120,18 +132,28 @@ namespace Meta.HandReadinessTool.Editor.UI
             VisualElement aiSection = null;
             UnityEngine.UIElements.Button nextButton = null;
 
+            void Select(bool useAI)
+            {
+                if (!UpdateSelection(useAI, ref selected, onSelectionChanged))
+                {
+                    return;
+                }
+
+                Refresh();
+            }
+
             void Refresh()
             {
                 ApplySelection(standardCard, selected == false);
                 ApplySelection(aiCard, selected == true);
 
-                // Built lazily on first AI-select so BuildCompletePrompt (which reads the knowledge files) runs only when needed.
                 if (selected == true && aiSection == null)
                 {
                     aiSection = CreateAiInfoSection(
-                        buildAiPrompt,
                         onHowItWorksToggled,
                         onRunItYourselfToggled,
+                        onCliCommandCopied,
+                        onSkillCommandCopied,
                         onPromptCopied);
                     cardList.Add(aiSection);
                 }
@@ -148,6 +170,7 @@ namespace Meta.HandReadinessTool.Editor.UI
             }
 
             standardCard = CreateOptionCard(
+                name: "standard-check-option",
                 iconResourceName: "icon_list_checked",
                 title: HandReadinessScreenContentProvider.Get(
                     "checktype.standard.title", "Standard check"),
@@ -156,11 +179,12 @@ namespace Meta.HandReadinessTool.Editor.UI
                     "Scans your project for common configuration issues and " +
                     "controller-only input patterns that may prevent hand tracking " +
                     "from working."),
-                onClick: () => { selected = false; Refresh(); });
+                onClick: () => Select(false));
             standardCard.style.marginBottom = RLDSConstants.Spacing.SizeSM;
             cardList.Add(standardCard);
 
             aiCard = CreateOptionCard(
+                name: "ai-check-option",
                 iconResourceName: "icon_ai_agent",
                 title: HandReadinessScreenContentProvider.Get(
                     "checktype.ai.title", "AI-powered check"),
@@ -169,7 +193,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                     "Includes everything in the standard check, plus AI analysis of " +
                     "your code and shaders for targeted, project-specific recommendations. " +
                     "Requires connecting an AI service provider."),
-                onClick: () => { selected = true; Refresh(); });
+                onClick: () => Select(true));
             cardList.Add(aiCard);
 
             content.Add(cardList);
@@ -188,10 +212,22 @@ namespace Meta.HandReadinessTool.Editor.UI
             return container;
         }
 
+        internal static bool UpdateSelection(
+            bool useAI,
+            ref bool? selected,
+            Action<bool> onSelectionChanged)
+        {
+            bool changed = selected != useAI;
+            selected = useAI;
+            onSelectionChanged?.Invoke(useAI);
+            return changed;
+        }
+
         private static VisualElement CreateAiInfoSection(
-            Func<string> buildAiPrompt,
             Action<bool> onHowItWorksToggled,
             Action<bool> onRunItYourselfToggled,
+            Action<bool> onCliCommandCopied,
+            Action onSkillCommandCopied,
             Action onPromptCopied)
         {
             var section = new VisualElement();
@@ -251,41 +287,14 @@ namespace Meta.HandReadinessTool.Editor.UI
             section.Add(CreateOrDivider());
 
             var runContent = new VisualElement();
-
-            var promptText = buildAiPrompt?.Invoke();
-            if (!string.IsNullOrEmpty(promptText))
-            {
-                var intro = new Label(
-                    HandReadinessScreenContentProvider.Get(
-                        "checktype.runItYourself.intro",
-                        "Copy the prompt below and paste it into any AI coding agent — Claude Code, " +
-                        "Codex, Cursor, or your own. You can review exactly what it will do before " +
-                        "running; it's the same analysis, in your environment. <b>Once you've copied it, " +
-                        "you can close this window and run it in your own agent whenever you like.</b>"));
-                intro.enableRichText = true;
-                intro.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
-                intro.AddToClassList(HandReadinessStyles.AiInfo.Intro);
-                runContent.Add(intro);
-
-                // Known issue: the full prompt exceeds UIToolkit's single text-element
-                // render limit, so the code block may not display every line. The Copy
-                // button always copies the complete prompt, so this is left as-is.
-                runContent.Add(new CodeBlock(
-                    promptText,
-                    language: null,
-                    showCopyButton: true,
-                    copyIcon: HandReadinessIcons.Copy,
-                    onCopied: onPromptCopied).Build());
-            }
-            else
-            {
-                var unavailable = new Label(
-                    "The prompt could not be loaded. Check that the Knowledge files are present.");
-                unavailable.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
-                unavailable.AddToClassList(HandReadinessStyles.WarningText.Root);
-                unavailable.style.whiteSpace = WhiteSpace.Normal;
-                runContent.Add(unavailable);
-            }
+            void RenderRunContent() => RenderRunItYourself(
+                runContent, onCliCommandCopied, onSkillCommandCopied, onPromptCopied);
+            RenderRunContent();
+            // The remote content can resolve after this screen is built.
+            runContent.RegisterCallback<AttachToPanelEvent>(
+                _ => SdkUpgraderContentManager.OnContentChanged += RenderRunContent);
+            runContent.RegisterCallback<DetachFromPanelEvent>(
+                _ => SdkUpgraderContentManager.OnContentChanged -= RenderRunContent);
 
             section.Add(new Accordion(
                 HandReadinessScreenContentProvider.Get(
@@ -295,6 +304,157 @@ namespace Meta.HandReadinessTool.Editor.UI
                 onToggle: onRunItYourselfToggled).Build());
 
             return section;
+        }
+
+        // The metavr CLI and skill commands, minimum CLI version, and CLI kill-switch come from the
+        // SDK Upgrade Assistant's remote content, so both tools always show the same commands.
+        private static void RenderRunItYourself(
+            VisualElement container,
+            Action<bool> onCliCommandCopied,
+            Action onSkillCommandCopied,
+            Action onPromptCopied)
+        {
+            container.Clear();
+            var cli = SdkUpgraderContentManager.Content;
+
+            var intro = new Label(cli.hideMetaVrCliSkillOption
+                ? HandReadinessScreenContentProvider.Get(
+                    "checktype.runItYourself.githubIntro",
+                    "Install the Meta VR skills from GitHub, then run the prompt below in any AI coding " +
+                    "agent, such as Claude Code, Codex, or Cursor. It's the same analysis in your own " +
+                    "environment, and you don't need to keep this window open.")
+                : HandReadinessScreenContentProvider.Get(
+                    "checktype.runItYourself.skillIntro",
+                    "Install the Meta VR skills with the metavr CLI, then run the prompt below in any AI " +
+                    "coding agent, such as Claude Code, Codex, or Cursor. It's the same analysis in your " +
+                    "own environment, and you don't need to keep this window open."));
+            intro.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
+            intro.AddToClassList(HandReadinessStyles.AiInfo.Intro);
+            container.Add(intro);
+
+            container.Add(cli.hideMetaVrCliSkillOption
+                ? CreateGitHubSteps(cli, onPromptCopied)
+                : CreateCliSteps(
+                    cli,
+                    MetaVrCli.GetStateAsync(cli.cliMinVersion),
+                    onCliCommandCopied,
+                    onSkillCommandCopied,
+                    onPromptCopied));
+        }
+
+        // "Run it yourself" steps for the metavr CLI path. They render state-agnostic until the CLI
+        // check finishes, which is usually before the collapsed accordion is first opened.
+        internal static VisualElement CreateCliSteps(
+            SdkUpgraderContentManager.SdkUpgraderContent cli,
+            Task<MetaVrCliState> cliStateTask,
+            Action<bool> onCliCommandCopied,
+            Action onSkillCommandCopied,
+            Action onPromptCopied)
+        {
+            var steps = new VisualElement();
+            var cliState = cliStateTask.Status == TaskStatus.RanToCompletion
+                ? cliStateTask.Result
+                : (MetaVrCliState?)null;
+            RenderCliSteps(steps, cli, cliState, onCliCommandCopied, onSkillCommandCopied, onPromptCopied);
+            if (cliState == null)
+            {
+                cliStateTask.ContinueWith(
+                    task => RenderCliSteps(
+                        steps, cli, task.Result, onCliCommandCopied, onSkillCommandCopied, onPromptCopied),
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnRanToCompletion,
+                    TaskScheduler.FromCurrentSynchronizationContext());
+            }
+
+            return steps;
+        }
+
+        // Numbered CLI-path steps for a detected CLI state; null = detection still running.
+        private static void RenderCliSteps(
+            VisualElement container,
+            SdkUpgraderContentManager.SdkUpgraderContent cli,
+            MetaVrCliState? cliState,
+            Action<bool> onCliCommandCopied,
+            Action onSkillCommandCopied,
+            Action onPromptCopied)
+        {
+            container.Clear();
+            var stepNumber = 0;
+
+            if (cliState != MetaVrCliState.Ready)
+            {
+                var isUpdate = cliState == MetaVrCliState.Outdated;
+                var installCommand = UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WindowsEditor
+                    ? cli.cliInstallCliCommandWindows
+                    : cli.cliInstallCliCommand;
+                var (title, command) = cliState switch
+                {
+                    MetaVrCliState.Outdated => (
+                        HandReadinessScreenContentProvider.Get(
+                            "checktype.runItYourself.cliUpdateStep",
+                            "Update the metavr CLI to {minVersion} or newer"),
+                        cli.cliUpgradeCommand),
+                    MetaVrCliState.NotInstalled => (
+                        HandReadinessScreenContentProvider.Get(
+                            "checktype.runItYourself.cliInstallStep", "Install the metavr CLI"),
+                        installCommand),
+                    _ => (
+                        HandReadinessScreenContentProvider.Get(
+                            "checktype.runItYourself.cliStep",
+                            "Install or update the metavr CLI ({minVersion} or newer)"),
+                        installCommand),
+                };
+                container.Add(CreateStep(
+                    (++stepNumber).ToString(),
+                    title.Replace("{minVersion}", cli.cliMinVersion),
+                    description: null,
+                    detail: CreateCommandBlock(
+                        command, "hrt-cli-command", () => onCliCommandCopied?.Invoke(isUpdate))));
+            }
+
+            container.Add(CreateStep(
+                (++stepNumber).ToString(),
+                HandReadinessScreenContentProvider.Get(
+                    "checktype.runItYourself.skillStep", "Install the Meta VR skills, including Device Readiness"),
+                description: null,
+                detail: CreateCommandBlock(cli.cliInstallSkillCommand, "hrt-skill-command", onSkillCommandCopied)));
+            container.Add(CreatePromptStep(++stepNumber, onPromptCopied));
+        }
+
+        // "Run it yourself" steps when the metavr CLI path is remotely switched off.
+        internal static VisualElement CreateGitHubSteps(
+            SdkUpgraderContentManager.SdkUpgraderContent cli,
+            Action onPromptCopied)
+        {
+            var steps = new VisualElement();
+            steps.Add(CreateStep(
+                "1",
+                HandReadinessScreenContentProvider.Get(
+                    "checktype.runItYourself.githubStep", "Install the Meta VR skills"),
+                $"{cli.githubOptionDescription} <color={LinkColorHex()}><u>" +
+                HandReadinessScreenContentProvider.Get("checktype.runItYourself.githubLink", "Open on GitHub") +
+                "</u></color>",
+                onLinkClicked: () => UnityEngine.Application.OpenURL(cli.githubUrl)));
+            steps.Add(CreatePromptStep(2, onPromptCopied));
+            return steps;
+        }
+
+        private static VisualElement CreatePromptStep(int stepNumber, Action onPromptCopied)
+        {
+            var step = CreateStep(
+                stepNumber.ToString(),
+                HandReadinessScreenContentProvider.Get(
+                    "checktype.runItYourself.promptStep", "Run this prompt in your AI agent"),
+                description: null,
+                detail: CreateCommandBlock(
+                    HandReadinessScreenContentProvider.Get(
+                        "checktype.runItYourself.prompt",
+                        "Use the hz-unity-device-readiness skill to audit my Unity project for Meta VR " +
+                        "Glasses and give me prioritized recommendations."),
+                    "hrt-prompt",
+                    onPromptCopied));
+            step.style.marginBottom = 0;
+            return step;
         }
 
         // Right-aligned "Read more" external-doc link with a trailing link icon, in
@@ -339,7 +499,11 @@ namespace Meta.HandReadinessTool.Editor.UI
         }
 
         private static VisualElement CreateStep(
-            string number, string title, string description, Action onLinkClicked = null)
+            string number,
+            string title,
+            string description,
+            Action onLinkClicked = null,
+            VisualElement detail = null)
         {
             var row = new VisualElement();
             row.AddToClassList(HandReadinessStyles.AiInfo.Step);
@@ -360,21 +524,41 @@ namespace Meta.HandReadinessTool.Editor.UI
             titleLabel.AddToClassList(HandReadinessStyles.AiInfo.StepTitle);
             body.Add(titleLabel);
 
-            var descLabel = new Label(description);
-            descLabel.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
-            descLabel.AddToClassList(HandReadinessStyles.AiInfo.StepDesc);
-            if (onLinkClicked != null)
+            if (description != null)
             {
-                // Rich text renders the blue underlined link span; the description is the
-                // click target (a UIToolkit Label can't reliably surface per-span link-tag
-                // click events from this assembly), so a click anywhere in it opens setup.
-                descLabel.enableRichText = true;
-                descLabel.RegisterCallback<ClickEvent>(_ => onLinkClicked());
+                var descLabel = new Label(description);
+                descLabel.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
+                descLabel.AddToClassList(HandReadinessStyles.AiInfo.StepDesc);
+                if (onLinkClicked != null)
+                {
+                    // Rich text renders the blue underlined link span; the description is the
+                    // click target (a UIToolkit Label can't reliably surface per-span link-tag
+                    // click events from this assembly), so a click anywhere in it opens setup.
+                    descLabel.enableRichText = true;
+                    descLabel.RegisterCallback<ClickEvent>(_ => onLinkClicked());
+                }
+                body.Add(descLabel);
             }
-            body.Add(descLabel);
+
+            if (detail != null)
+            {
+                body.Add(detail);
+            }
 
             row.Add(body);
             return row;
+        }
+
+        private static VisualElement CreateCommandBlock(string command, string copyId, Action onCopied)
+        {
+            var block = new CodeBlock(
+                command,
+                language: null,
+                showCopyButton: true,
+                copyId: copyId,
+                onCopied: onCopied).Build();
+            block.style.marginTop = RLDSConstants.Spacing.Size2XS;
+            return block;
         }
 
         private static VisualElement CreateOrDivider()
@@ -399,12 +583,14 @@ namespace Meta.HandReadinessTool.Editor.UI
         }
 
         private static VisualElement CreateOptionCard(
+            string name,
             string iconResourceName,
             string title,
             string description,
             Action onClick)
         {
             var card = new VisualElement();
+            card.name = name;
             card.AddToClassList(HandReadinessStyles.OptionCard.Root);
             if (onClick != null)
             {

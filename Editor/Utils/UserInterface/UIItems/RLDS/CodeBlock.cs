@@ -19,51 +19,43 @@
  */
 
 using System;
-using UnityEditor;
-using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace Meta.XR.Editor.UserInterface.RLDS
 {
     /// <summary>
     /// A read-only, scrollable code/command display rendered in the RLDS code
-    /// typography, with an optional language label and a copy-to-clipboard button.
+    /// typography, with an optional language label and an icon-only copy-to-clipboard button.
     /// The text is also user-selectable for manual copy.
     /// </summary>
     internal class CodeBlock : IUserInterfaceItem
     {
-        private const string CopyLabel = "Copy";
-        private const string CopiedLabel = "Copied!";
-        private const long CopiedResetMs = 1500;
-
         public bool Hide { get; set; }
 
         private readonly string _code;
         private readonly string _language;
         private readonly bool _showCopyButton;
-        private readonly TextureContent _copyIcon;
+        private readonly string _copyId;
         private readonly Action _onCopied;
         private VisualElement _root;
-        private UnityEngine.UIElements.Button _copyButton;
-        private UnityEngine.UIElements.IVisualElementScheduledItem _copyResetItem;
 
         /// <summary>Creates a code block.</summary>
         /// <param name="code">The code/command text to display and copy.</param>
         /// <param name="language">Optional language/label shown above the code.</param>
         /// <param name="showCopyButton">Whether to render the copy-to-clipboard button.</param>
-        /// <param name="copyIcon">Optional icon for the copy button (label-only if null).</param>
+        /// <param name="copyId">Telemetry id for the copy button.</param>
         /// <param name="onCopied">Optional callback invoked after a successful copy.</param>
         public CodeBlock(
             string code,
             string language = null,
             bool showCopyButton = true,
-            TextureContent copyIcon = null,
+            string copyId = null,
             Action onCopied = null)
         {
             _code = code ?? string.Empty;
             _language = language;
             _showCopyButton = showCopyButton;
-            _copyIcon = copyIcon;
+            _copyId = copyId;
             _onCopied = onCopied;
         }
 
@@ -81,36 +73,23 @@ namespace Meta.XR.Editor.UserInterface.RLDS
 
             _root = new VisualElement();
             _root.AddToClassList(RLDSConstants.CodeBlockView.Container);
-            _root.RegisterCallback<UnityEngine.UIElements.DetachFromPanelEvent>(_ =>
-            {
-                _copyResetItem?.Pause();
-                if (_copyButton != null)
-                {
-                    ShowCopied(_copyButton, false);
-                }
-            });
 
-            var hasLanguage = !string.IsNullOrEmpty(_language);
-            if (hasLanguage || _showCopyButton)
+            VisualElement header = null;
+            if (!string.IsNullOrEmpty(_language))
             {
-                var header = new VisualElement();
+                header = new VisualElement();
                 header.AddToClassList(RLDSConstants.CodeBlockView.Header);
 
-                if (hasLanguage)
-                {
-                    var languageLabel = new UnityEngine.UIElements.Label(_language);
-                    languageLabel.AddToClassList(RLDSConstants.CodeBlockView.Language);
-                    languageLabel.AddToClassList(RLDSConstants.Typography.Meta);
-                    header.Add(languageLabel);
-                }
-
-                if (_showCopyButton)
-                {
-                    header.Add(BuildCopyButton());
-                }
+                var languageLabel = new UnityEngine.UIElements.Label(_language);
+                languageLabel.AddToClassList(RLDSConstants.CodeBlockView.Language);
+                languageLabel.AddToClassList(RLDSConstants.Typography.Meta);
+                header.Add(languageLabel);
 
                 _root.Add(header);
             }
+
+            var body = new VisualElement();
+            body.AddToClassList(RLDSConstants.CodeBlockView.Body);
 
             // A read-only multiline TextField (not a Label) so the text stays
             // user-selectable/copyable; wrapped in a ScrollView because TextField
@@ -131,83 +110,25 @@ namespace Meta.XR.Editor.UserInterface.RLDS
             codeField.AddToClassList(RLDSConstants.CodeBlockView.Code);
             codeField.AddToClassList(RLDSConstants.Typography.BodyCode);
             scroll.Add(codeField);
-            _root.Add(scroll);
+            body.Add(scroll);
+
+            _root.Add(body);
+
+            // Top-right corner: the language row if there is one, otherwise beside the code, so the
+            // button never takes a row of its own or overlaps the code or its scrollbar.
+            if (_showCopyButton)
+            {
+                (header ?? body).Add(BuildCopyButton());
+            }
 
             return _root;
         }
 
         private VisualElement BuildCopyButton()
         {
-            UnityEngine.UIElements.Button copyButton = null;
-            var action = new ActionLinkDescription
-            {
-                Content = new GUIContent(CopyLabel),
-                Action = () =>
-                {
-                    EditorGUIUtility.systemCopyBuffer = _code;
-                    _onCopied?.Invoke();
-                    if (copyButton != null)
-                    {
-                        ShowCopied(copyButton, true);
-                        _copyResetItem?.Pause();
-                        _copyResetItem = copyButton.schedule
-                            .Execute(() =>
-                            {
-                                if (copyButton.panel == null)
-                                {
-                                    return;
-                                }
-                                ShowCopied(copyButton, false);
-                            })
-                            .StartingIn(CopiedResetMs);
-                    }
-                },
-            };
-
-            copyButton = (UnityEngine.UIElements.Button)new Button(
-                action, RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.XSmall)
-            {
-                LeftIcon = _copyIcon,
-            }.Build();
+            var copyButton = new CopyButton(_copyId, () => _code, onCopied: _onCopied).Build();
             copyButton.AddToClassList(RLDSConstants.CodeBlockView.Copy);
-            _copyButton = copyButton;
             return copyButton;
-        }
-
-        private void ShowCopied(UnityEngine.UIElements.Button button, bool copied)
-        {
-            SetButtonLabel(button, copied ? CopiedLabel : CopyLabel);
-            button.EnableInClassList(RLDSConstants.CodeBlockView.Copied, copied);
-
-            var iconEl = button.Q(className: RLDSConstants.Button.IconLeft);
-            if (iconEl == null)
-            {
-                return;
-            }
-            var icon = copied ? UserInterface.Styles.Contents.CheckMaskIcon : _copyIcon;
-            if (icon != null)
-            {
-                icon.RegisterToImageLoaded(tex => iconEl.style.backgroundImage = tex as Texture2D);
-            }
-            else
-            {
-                iconEl.style.backgroundImage = null;
-            }
-        }
-
-        // The RLDS Button renders its text on the Button itself when it has no
-        // icon, and as a child Label when it does — handle both.
-        private static void SetButtonLabel(UnityEngine.UIElements.Button button, string text)
-        {
-            var childLabel = button.Q<UnityEngine.UIElements.Label>();
-            if (childLabel != null)
-            {
-                childLabel.text = text;
-            }
-            else
-            {
-                button.text = text;
-            }
         }
     }
 }

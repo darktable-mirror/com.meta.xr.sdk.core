@@ -60,9 +60,6 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         private static readonly TextureContent ExternalLinkIcon =
             TextureContent.CreateContent("external_link.png", TextureContent.Categories.Generic, null);
 
-        private static readonly TextureContent CopyIcon =
-            TextureContent.CreateContent("copy.png", TextureContent.Categories.Generic, null);
-
         private static readonly TextureContent HelpIcon =
             TextureContent.CreateContent("ovr_icon_info.png", TextureContent.Categories.Generic, null);
 
@@ -99,7 +96,12 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         {
             // Touch Tool so its ToolDescriptor self-registers with the ToolRegistry on editor load.
             _ = Tool;
+            // Tool's version and pill delegates read SdkUpgraderData. The Meta XR SDK window can't
+            // reference this assembly and only follows ToolRegistry, so forward data changes there.
+            SdkUpgraderData.OnChanged += NotifyToolStatusChanged;
         }
+
+        private static void NotifyToolStatusChanged() => ToolRegistry.NotifyStatusChanged(Tool);
 
         /// <summary>Opens the assistant as a standalone dockable window (the SDK menu entry point).</summary>
         internal static void Show(Origins _) => Open(null);
@@ -373,8 +375,8 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
                 // minimum version), or — when it's already current — skip straight to the skill command (the
                 // option header "Install the skill with metavr CLI" already labels that, so no redundant
                 // "Install the skill" sub-label).
-                var cliState = SdkUpgraderData.GetMetaVrCliState(content.cliMinVersion);
-                if (cliState == SdkUpgraderData.MetaVrCliState.Ready)
+                var cliState = MetaVrCli.GetState(content.cliMinVersion);
+                if (cliState == MetaVrCliState.Ready)
                 {
                     var skillCommand = BuildInlineCommand(content.cliInstallSkillCommand, "SdkUpgraderCopySkillInstall");
                     skillCommand.style.marginTop = RLDSConstants.Spacing.SizeSM;
@@ -382,7 +384,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
                 }
                 else
                 {
-                    if (cliState == SdkUpgraderData.MetaVrCliState.Outdated)
+                    if (cliState == MetaVrCliState.Outdated)
                     {
                         panel.Add(BuildStep(1, content.cliUpgradeLabel, content.cliUpgradeCommand, "SdkUpgraderCopyCliUpgrade"));
                     }
@@ -400,7 +402,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
                 panel.Add(BuildOrDivider());
             }
 
-            // Option B — grab it from GitHub and set it up manually. The description and the link share
+            // Option B — other ways to install the skill, listed on GitHub. The description and the link share
             // one wrapping line, matching the Welcome "Browse samples" resource-link style.
             var optionBTitle = new Label(content.githubOptionLabel);
             optionBTitle.AddToClassList(RLDSConstants.Typography.Body1Label);
@@ -517,9 +519,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             return step;
         }
 
-        // Command text + a right-aligned copy button on ONE line (a compact alternative to CodeBlock,
-        // which put its copy button on a separate row). Copying swaps the icon to a check for ~1.5s and
-        // logs a distinct telemetry event.
+        // Command text + a right-aligned copy button on one line (a compact alternative to CodeBlock).
         private VisualElement BuildInlineCommand(string command, string telemetryId, bool multiline = false)
         {
             var row = new VisualElement();
@@ -540,62 +540,14 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             var code = new Label(command);
             code.AddToClassList(RLDSConstants.Typography.BodySmallCode);
             code.style.flexGrow = 1;
+            // The label resolves to flex-shrink 0, so a wrapping command would keep its full width and
+            // push the copy button out of the row.
+            code.style.flexShrink = 1;
             code.style.whiteSpace = WhiteSpace.Normal;
             row.Add(code);
 
-            var copyButton = new VisualElement();
-            copyButton.AddToClassList(RLDSConstants.Flexbox.Row);
-            copyButton.AddToClassList(RLDSConstants.Flexbox.AlignCenter);
-            copyButton.AddToClassList(RLDSConstants.Utilities.CursorLink);
-            copyButton.style.flexShrink = 0;
+            var copyButton = new CopyButton(telemetryId, () => command).Build();
             copyButton.style.marginLeft = RLDSConstants.Spacing.SizeSM;
-            copyButton.tooltip = "Copy";
-
-            var copyIcon = new UnityEngine.UIElements.Image
-            {
-                scaleMode = UnityEngine.ScaleMode.ScaleToFit,
-                pickingMode = PickingMode.Ignore
-            };
-            copyIcon.style.width = RLDSConstants.IconSize.SizeSM;
-            copyIcon.style.height = RLDSConstants.IconSize.SizeSM;
-            ApplyWhenLoaded(CopyIcon, copyIcon, tex => copyIcon.image = tex as Texture);
-            copyButton.Add(copyIcon);
-
-            var checkIcon = new UnityEngine.UIElements.Image
-            {
-                scaleMode = UnityEngine.ScaleMode.ScaleToFit,
-                pickingMode = PickingMode.Ignore
-            };
-            checkIcon.style.width = RLDSConstants.IconSize.SizeSM;
-            checkIcon.style.height = RLDSConstants.IconSize.SizeSM;
-            checkIcon.style.display = DisplayStyle.None;
-            ApplyWhenLoaded(UIStyles.Contents.CheckMaskIcon, checkIcon, tex => checkIcon.image = tex as Texture);
-            copyButton.Add(checkIcon);
-
-            // Tracks the outstanding icon-reset scheduled by the latest click so rapid successive clicks
-            // can cancel the prior reset before it fires and flips the icon back early.
-            IVisualElementScheduledItem resetIconScheduled = null;
-            copyButton.RegisterCallback<ClickEvent>(_ =>
-            {
-                EditorGUIUtility.systemCopyBuffer = command;
-                RLDSTelemetry.SendInteraction(copyButton, "CopyCommand", telemetryId, command);
-                copyIcon.style.display = DisplayStyle.None;
-                checkIcon.style.display = DisplayStyle.Flex;
-                resetIconScheduled?.Pause();
-                resetIconScheduled = copyButton.schedule.Execute(() =>
-                {
-                    // The window may have been closed during the 1.5s delay; skip if the element is
-                    // no longer attached to a panel.
-                    if (copyButton.panel == null)
-                    {
-                        return;
-                    }
-
-                    copyIcon.style.display = DisplayStyle.Flex;
-                    checkIcon.style.display = DisplayStyle.None;
-                }).StartingIn(1500);
-            });
-
             row.Add(copyButton);
             return row;
         }

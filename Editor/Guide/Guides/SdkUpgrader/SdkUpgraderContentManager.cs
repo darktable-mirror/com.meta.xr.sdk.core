@@ -63,13 +63,15 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             public string intro;
 
             // Option A — MetaVR CLI. The install command is platform-dependent (curl on macOS/Linux,
-            // PowerShell on Windows); the window picks the right one for the running editor.
+            // PowerShell on Windows); the window picks the right one for the running editor. The
+            // Device Readiness Tool shows the same install, upgrade, and skill commands, minimum
+            // version, and kill-switch, so editing them here updates both tools.
             public string cliOptionLabel;
             public string cliInstallCliLabel;          // step label for installing the metavr CLI (not-installed path)
             public string cliInstallCliCommand;        // macOS/Linux (curl one-liner)
             public string cliInstallCliCommandWindows; // Windows (PowerShell one-liner)
             public string cliInstallSkillLabel;        // step label for installing the skill (step 2)
-            public string cliInstallSkillCommand;      // e.g. "metavr skill install sdk-upgrader"
+            public string cliInstallSkillCommand;      // e.g. "metavr skills install --all"
             public string cliUpgradeLabel;             // step label shown when an install is below cliMinVersion
             public string cliUpgradeCommand;           // e.g. "metavr update"
             public string cliMinVersion;          // minimum metavr CLI version required (blank = don't check)
@@ -77,7 +79,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             public string cliTooltip;             // 2-sentence explanation shown on hovering the "?"
 
             // Remote kill-switch: when true the metavr CLI skill path is hidden and only the
-            // GitHub-manual + prompt path remains. Hide-sense (default false = shown) because
+            // GitHub + prompt path remains. Hide-sense (default false = shown) because
             // JsonUtility can't distinguish an omitted JSON bool from an explicit false, so a blob
             // that omits it leaves the CLI path visible; remote content must set it true to hide.
             public bool hideMetaVrCliSkillOption;
@@ -107,27 +109,28 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             intro =
                 "The SDK Upgrade Skill is curated by Meta. It knows every version's breaking changes " +
                 "and teaches your AI agent to migrate them for you, automatically.",
-            cliOptionLabel = "Install the skill with metavr CLI",
+            cliOptionLabel = "Install with metavr CLI",
             cliInstallCliLabel = "Install the metavr CLI",
             // Curl/PowerShell one-liners are the MetaVR CLI team's recommended install, replacing the
-            // deprecated `npm install`. Served from developers.meta.com/horizon/install-cli.
-            cliInstallCliCommand = "curl -fsSL https://developers.meta.com/horizon/install-cli | bash",
-            cliInstallCliCommandWindows = "iwr -useb https://developers.meta.com/horizon/install-cli/windows/ | iex",
-            cliInstallSkillLabel = "Install the skill",
-            cliInstallSkillCommand = "metavr skill install sdk-upgrader",
+            // deprecated `npm install`. Served from developers.meta.com/vr/install-cli.
+            cliInstallCliCommand = "curl -fsSL https://developers.meta.com/vr/install-cli | bash",
+            cliInstallCliCommandWindows = "iwr -useb https://developers.meta.com/vr/install-cli/windows/ | iex",
+            cliInstallSkillLabel = "Install the Meta VR skills",
+            cliInstallSkillCommand = "metavr skills install --all --agent claude_code --agent cursor",
             cliUpgradeLabel = "Upgrade the metavr CLI",
             cliUpgradeCommand = "metavr update",
-            cliMinVersion = "1.5.0",
-            cliDocUrl = "https://developers.meta.com/horizon/install-cli/",
+            cliMinVersion = "1.8.0",
+            cliDocUrl = "https://github.com/meta-quest/agentic-tools#install-the-metavr-cli",
             cliTooltip =
                 "The metavr CLI is Meta's command-line tool for XR development workflows. It installs " +
                 "and runs the SDK Upgrade Skill along with other Meta XR automations.",
-            githubOptionLabel = "Install the skill manually",
-            githubOptionDescription = "Get the skill from GitHub and follow the manual setup steps.",
-            githubUrl = "https://github.com/meta-quest/agentic-tools/tree/main/skills/hz-api-upgrade",
+            githubOptionLabel = "Other ways to install",
+            githubOptionDescription =
+                "Plugin marketplaces for Claude Code, Cursor, Codex, Copilot, and Gemini, plus skills CLIs.",
+            githubUrl = "https://github.com/meta-quest/agentic-tools#installation",
             runLabel = "Run this prompt referencing the skill in your AI agent",
             promptTemplate =
-                "Use the SDK Upgrade Skill to upgrade my Unity project's Meta XR SDK from v{from} to v{to}. " +
+                "Use the hz-unity-sdk-upgrade skill to upgrade my Unity project's Meta XR SDK from v{from} to v{to}. " +
                 "Migrate all breaking changes and fix any compile errors."
         };
 

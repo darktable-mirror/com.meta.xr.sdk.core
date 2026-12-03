@@ -278,16 +278,14 @@ namespace Meta.XR.RuntimeOptimizer.Scripts
 
                     // Find the specified game objects
                     List<GameObject> specificObjects = new List<GameObject>();
-                    HashSet<GameObject> resolvedObjects = new HashSet<GameObject>();
                     foreach (string name in gameObjectNames)
                     {
                         string searchName = name.Replace("//", "/").Trim().Trim('/');
                         Debug.Log($"[RuntimeOptimizer] Searching for: {searchName}");
-                        GameObject obj = FindGameObjectByPath(searchName, resolvedObjects);
+                        GameObject obj = FindGameObjectByPath(searchName);
                         if (obj != null)
                         {
                             Debug.Log($"[RuntimeOptimizer] Found object: {obj.name}");
-                            resolvedObjects.Add(obj);
                             specificObjects.Add(obj);
                         }
                         else
@@ -1204,25 +1202,21 @@ namespace Meta.XR.RuntimeOptimizer.Scripts
             return renderableObjects;
         }
 
-        // Siblings with the same name share a path, so the frustum list can name one path several
-        // times; skipping objects already resolved maps each entry to a distinct object.
-        private GameObject FindGameObjectByPath(string path, HashSet<GameObject> exclude)
+        private GameObject FindGameObjectByPath(string path)
         {
             GameObject activeObject = GameObject.Find(path);
-            if (activeObject != null && !exclude.Contains(activeObject))
+            if (activeObject != null)
             {
                 return activeObject;
             }
 
             GameObject nameMatch = null;
-            GameObject[] allObjects = OVRUnityObjectCompat.FindObjectsByType<GameObject>(FindObjectsInactive.Include);
+            GameObject[] allObjects = FindObjectsByType<GameObject>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None
+            );
             foreach (GameObject candidate in allObjects)
             {
-                if (exclude.Contains(candidate))
-                {
-                    continue;
-                }
-
                 if (candidate.name == path)
                 {
                     nameMatch = candidate;

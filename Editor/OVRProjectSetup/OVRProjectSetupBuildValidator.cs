@@ -58,7 +58,15 @@ internal class OVRProjectSetupBuildValidator : IPreprocessBuildWithReport
                 productType = OVRPlugin.ProductType.Editor,
                 result = task.IsDone(buildTargetGroup) ? OVRPlugin.UnifiedEventResult.SUCCESS : OVRPlugin.UnifiedEventResult.FAIL
             };
-            unifiedEvent.SetMetadata(OVRTelemetryConstants.Editor.FalcoEventName.FeatureActive, task.GetLogMessage(buildTargetGroup));
+            // Feature-adoption rules log a stable, DS-queryable identifier instead of their
+            // verbose, reword-prone description. Every other rule keeps logging its description:
+            // the alternative, task.Uid, is a hash of that same description, so it forks on a
+            // reword exactly like the description does -- only unreadably.
+            var featureLabel =
+                Meta.XR.Editor.FeatureActiveRules.TryGetFeatureIdentifier(task, out var featureIdentifier)
+                    ? featureIdentifier
+                    : task.GetLogMessage(buildTargetGroup);
+            unifiedEvent.SetMetadata(OVRTelemetryConstants.Editor.FalcoEventName.FeatureActive, featureLabel);
             unifiedEvent.Send();
         }
 

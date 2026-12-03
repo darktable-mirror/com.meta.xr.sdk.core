@@ -36,8 +36,8 @@ namespace Meta.XR.ImmersiveDebugger.UserInterface
     public class Console : DebugPanel
     {
         private const int NumberOfLines = 14;
-        private const int FullLogPanelBottomMargin = 40;
-        private const int ContractedLogPanelBottomMargin = 140;
+        private const int FullLogPanelBottomMargin = 56;
+        private const int ContractedLogPanelBottomMargin = 158;
 
         internal bool Dirty { get; set; }
 

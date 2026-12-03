@@ -85,6 +85,9 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
 
         private IDictationSource _dictationSource;
         private PushToTalkController _pushToTalkController;
+        private bool _noVoiceBackend;
+        private bool _noVoiceBackendReported;
+        private bool _voiceModelPreparing;
         private bool _isLiveTranscriptionActive;
 #if HAS_META_VOICE_SDK
         private VoiceSetupController _voiceSetupController;
@@ -159,10 +162,18 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
 
             if (!voiceSourceCreated)
             {
+                _noVoiceBackend = true;
                 Debug.Log("[AgentBridgeIntegration] No voice backend active; " +
                     "use keyboard text input to talk to the assistant.");
             }
         }
+
+        internal static string DescribeNoVoiceBackend(bool isEditor) => isEditor
+            ? "Voice input unavailable: System speech recognition runs on-device only, not over PC Link or " +
+              "in Play Mode. Run the build on-device, or enable 'Use Voice SDK for input'. " +
+              "You can also tap the keyboard button to type."
+            : "Voice input unavailable: this headset doesn't support on-device System speech recognition. " +
+              "Enable 'Use Voice SDK for input', or tap the keyboard button to type.";
 
         private async void Start()
         {
@@ -236,6 +247,10 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
                 _dictationSource.OnPartialTranscriptionUpdate -= OnPartialTranscriptionUpdate;
                 _dictationSource.OnTranscriptionFinalized -= OnTranscriptionFinalized;
                 _dictationSource.OnDictationError -= HandleDictationError;
+                if (_dictationSource is IVoiceModelStatusSource modelStatus)
+                {
+                    modelStatus.OnModelPreparingChanged -= HandleModelPreparingChanged;
+                }
             }
 
 #if HAS_META_VOICE_SDK
@@ -660,6 +675,10 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
             _dictationSource.OnPartialTranscriptionUpdate += OnPartialTranscriptionUpdate;
             _dictationSource.OnTranscriptionFinalized += OnTranscriptionFinalized;
             _dictationSource.OnDictationError += HandleDictationError;
+            if (_dictationSource is IVoiceModelStatusSource modelStatus)
+            {
+                modelStatus.OnModelPreparingChanged += HandleModelPreparingChanged;
+            }
         }
 
         private void OnInputButtonPressed()
@@ -668,6 +687,16 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
             // otherwise an orphan entry is left behind and the flag stays stuck, no-op'ing future presses.
             if (_dictationSource == null)
             {
+                if (_noVoiceBackend)
+                {
+                    if (!_noVoiceBackendReported && _manager != null)
+                    {
+                        _noVoiceBackendReported = true;
+                        _manager.AddSystemMessage($"[{DescribeNoVoiceBackend(Application.isEditor)}]");
+                    }
+                    return;
+                }
+
                 Debug.LogWarning("[AgentBridgeIntegration] Cannot start dictation - DictationController is not ready yet.");
                 return;
             }
@@ -773,10 +802,57 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
                 _manager.RemoveLiveTranscriptionEntry();
             }
 
+            _voiceModelPreparing = false;
+            message = DescribeDictationError(message);
             _manager.SetVoiceStatus(ConversationManager.VoiceStatus.Error);
             _manager.AddSystemMessage($"[Voice error: {message}]");
             Debug.LogError($"[AgentBridgeIntegration] Dictation failed: {message}");
         }
+
+        /// <summary>
+        /// The on-device speech model is downloading (one-time setup) or became ready. Shown as a
+        /// transient Preparing state rather than an error, with a ready message once usable.
+        /// </summary>
+        internal void HandleModelPreparingChanged(bool preparing)
+        {
+            if (_manager == null) return;
+
+            if (preparing)
+            {
+                if (_isLiveTranscriptionActive)
+                {
+                    _isLiveTranscriptionActive = false;
+                    _manager.RemoveLiveTranscriptionEntry();
+                }
+
+                _manager.SetVoiceStatus(ConversationManager.VoiceStatus.Preparing);
+                if (!_voiceModelPreparing)
+                {
+                    _voiceModelPreparing = true;
+                    _manager.AddSystemMessage("[Downloading the on-device speech model (one-time setup). " +
+                        "Voice input will be ready shortly; you can tap the keyboard button to type meanwhile.]");
+                }
+                return;
+            }
+
+            if (!_voiceModelPreparing) return;
+
+            _voiceModelPreparing = false;
+            if (!_isLiveTranscriptionActive)
+            {
+                _manager.SetVoiceStatus(ConversationManager.VoiceStatus.Waiting);
+            }
+            _manager.AddSystemMessage("[On-device speech model ready. Hold the push-to-talk button to talk.]");
+        }
+
+        // Wit.ai's reply when the request's audio stream was empty, i.e. no microphone input reached it.
+        private const string EmptyAudioWitError = "No request body provided";
+
+        internal static string DescribeDictationError(string message) =>
+            message != null && message.Contains(EmptyAudioWitError)
+                ? "No microphone audio reached the Voice SDK. Hold the button while you speak, and check the " +
+                  "microphone: over PC Link the headset microphone must be the computer's default input device."
+                : message;
 
         #endregion
 

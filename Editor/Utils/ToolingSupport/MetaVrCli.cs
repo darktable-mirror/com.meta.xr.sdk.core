@@ -21,20 +21,42 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
+using UnityEditor;
 using UnityEngine;
 
-namespace Meta.XR.Guides.Editor.SdkUpgrader
+namespace Meta.XR.Editor.ToolingSupport
 {
-    // MetaVR CLI detection: whether the `metavr` binary is installed, resolved without relying on the
-    // shell PATH (the Unity editor GUI on macOS does not inherit it).
-    internal static partial class SdkUpgraderData
+    /// <summary>Install state of the metavr CLI relative to a required minimum version.</summary>
+    internal enum MetaVrCliState
     {
-        /// <summary>Install state of the metavr CLI relative to a required minimum version.</summary>
-        internal enum MetaVrCliState
+        NotInstalled,
+        Outdated, // installed, but below the required minimum version
+        Ready,    // installed and at/above the minimum (or no minimum required)
+    }
+
+    // MetaVR CLI detection shared by every editor tool that points developers at the CLI: whether the
+    // `metavr` binary is installed and meets a minimum version, resolved without relying on the shell
+    // PATH (the Unity editor GUI on macOS does not inherit it).
+    internal static class MetaVrCli
+    {
+        private const string StateOverrideKey = "MetaXR.MetaVrCli.StateOverride"; // -1 unset, else MetaVrCliState value
+
+        /// <summary>
+        /// null = use real detection; else every caller sees this forced state (internal debug menus).
+        /// </summary>
+        internal static MetaVrCliState? StateOverride
         {
-            NotInstalled,
-            Outdated, // installed, but below the required minimum version
-            Ready,    // installed and at/above the minimum (or no minimum required)
+            get
+            {
+                var v = SessionState.GetInt(StateOverrideKey, -1);
+                return v < 0 ? (MetaVrCliState?)null : (MetaVrCliState)v;
+            }
+            set
+            {
+                SessionState.SetInt(StateOverrideKey, value.HasValue ? (int)value.Value : -1);
+                ResetVersionProbe();
+            }
         }
 
         /// <summary>
@@ -42,41 +64,66 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         /// any install counts as Ready). The CLI installs under <c>&lt;home&gt;/.metavr</c> (home = $HOME /
         /// %USERPROFILE%, overridable by METAVR_HOME/HZDB_HOME); we detect the <c>metavr</c> binary there
         /// rather than scanning PATH, because the Unity editor (a GUI app on macOS) does not inherit the
-        /// shell PATH the CLI's bin sits on. The internal debug menu can override this via
-        /// <see cref="MetaVrCliStateOverride"/>.
+        /// shell PATH the CLI's bin sits on. Blocks on a <c>metavr --version</c> probe (up to ~4s) the
+        /// first time a minimum is checked; UI that renders before the probe is cached should use
+        /// <see cref="GetStateAsync"/>.
         /// </summary>
-        internal static MetaVrCliState GetMetaVrCliState(string minVersion)
+        internal static MetaVrCliState GetState(string minVersion)
         {
-            if (MetaVrCliStateOverride.HasValue)
+            if (StateOverride.HasValue)
             {
-                return MetaVrCliStateOverride.Value;
+                return StateOverride.Value;
             }
 
-            if (FindMetaVrCliBinary() == null)
+            var binary = FindBinary();
+            if (binary == null)
             {
                 return MetaVrCliState.NotInstalled;
             }
 
-            // Only flag "outdated" when we can parse BOTH a required minimum and the installed version;
-            // an unknown installed version (e.g. `--version` unavailable) counts as Ready so a probe
-            // failure never nags the user to upgrade.
-            var min = ParseCliVersion(minVersion);
-            if (min != null)
+            var min = ParseVersion(minVersion);
+            return min == null ? MetaVrCliState.Ready : StateFor(InstalledVersion(binary), min);
+        }
+
+        /// <summary>
+        /// <see cref="GetState"/> without blocking the caller on the version probe: the binary lookup runs
+        /// on the calling (main) thread and the probe on a background thread. Completes synchronously when
+        /// no probe is needed (override, not installed, no minimum, or an already-probed version).
+        /// </summary>
+        internal static async Task<MetaVrCliState> GetStateAsync(string minVersion)
+        {
+            if (StateOverride.HasValue)
             {
-                var installed = InstalledCliVersion();
-                if (installed != null && installed < min)
-                {
-                    return MetaVrCliState.Outdated;
-                }
+                return StateOverride.Value;
             }
 
-            return MetaVrCliState.Ready;
+            var binary = FindBinary();
+            if (binary == null)
+            {
+                return MetaVrCliState.NotInstalled;
+            }
+
+            var min = ParseVersion(minVersion);
+            if (min == null)
+            {
+                return MetaVrCliState.Ready;
+            }
+
+            var installed = TryGetProbedVersion(out var probed)
+                ? probed
+                : await Task.Run(() => InstalledVersion(binary));
+            return StateFor(installed, min);
         }
+
+        // Only flag "outdated" when the installed version is known; an unknown version (e.g. `--version`
+        // unavailable) counts as Ready so a probe failure never nags the user to upgrade.
+        private static MetaVrCliState StateFor(Version installed, Version min) =>
+            installed != null && installed < min ? MetaVrCliState.Outdated : MetaVrCliState.Ready;
 
         // Resolves the MetaVR CLI install root (<home>/.metavr), mirroring the CLI's own resolution:
         // METAVR_HOME / HZDB_HOME env, else the user home. Robust to Unity's Mono occasionally returning
         // an empty SpecialFolder.UserProfile by also trying the HOME / USERPROFILE env vars.
-        internal static string MetaVrHome()
+        internal static string HomeDirectory()
         {
             // An env var SET to empty ("") comes back as "" (not null), so ?? wouldn't fall through;
             // treat blank the same as unset at each step so an empty METAVR_HOME still tries HZDB_HOME,
@@ -111,13 +158,13 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
 
         // Returns the metavr binary path if found, else null. Checks, in order: the .metavr install root
         // (curl bin/ + npm cache), the known fixed bin dirs, then PATH.
-        internal static string FindMetaVrCliBinary()
+        internal static string FindBinary()
         {
             try
             {
                 var exe = Application.platform == RuntimePlatform.WindowsEditor ? "metavr.exe" : "metavr";
 
-                var metavrDir = MetaVrHome();
+                var metavrDir = HomeDirectory();
                 if (metavrDir != null && Directory.Exists(metavrDir))
                 {
                     var binPath = Path.Combine(metavrDir, "bin", exe);
@@ -187,8 +234,8 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         private static int _cliProbeEpoch;
 
         // Cached for the session — a re-probe would re-exec the CLI. Reset when the debug override
-        // changes or the data force-refreshes (see ResetCliVersionProbe).
-        private static Version InstalledCliVersion()
+        // changes, an install finishes, or a caller force-refreshes (see ResetVersionProbe).
+        private static Version InstalledVersion(string binaryPath)
         {
             // Fast path: return the cached probe result. The check stays inside the lock so we never
             // read a torn (half-published) value.
@@ -203,12 +250,11 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
                 epoch = _cliProbeEpoch;
             }
 
-            // Probe OUTSIDE the lock so the up-to-~4s FindMetaVrCliBinary + DetectMetaVrCliVersion never
-            // stalls a concurrent caller (e.g. ResetCliVersionProbe from the debug menu). Tradeoff: two
-            // racing first-callers could each probe once — a rare, harmless extra `metavr --version` in
-            // editor-only code — but the lock is no longer held for the probe's duration.
-            var binary = FindMetaVrCliBinary();
-            var version = binary == null ? null : DetectMetaVrCliVersion(binary);
+            // Probe OUTSIDE the lock so the up-to-~4s DetectVersion never stalls a concurrent caller
+            // (e.g. ResetVersionProbe from the debug menu). Tradeoff: two racing first-callers could
+            // each probe once — a rare, harmless extra `metavr --version` in editor-only code — but the
+            // lock is no longer held for the probe's duration.
+            var version = DetectVersion(binaryPath);
 
             // Publish, but honor another thread's result if it won the race and published first, and
             // discard ours if a reset bumped the epoch mid-probe (so the reset isn't silently overwritten
@@ -224,7 +270,16 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             }
         }
 
-        internal static void ResetCliVersionProbe()
+        private static bool TryGetProbedVersion(out Version version)
+        {
+            lock (_cliProbeLock)
+            {
+                version = _cliVersion;
+                return _cliVersionProbed;
+            }
+        }
+
+        internal static void ResetVersionProbe()
         {
             lock (_cliProbeLock)
             {
@@ -236,7 +291,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
 
         // Runs `{binary} --version` and parses the reported version. Returns null on any failure, so the
         // caller treats the CLI as an unknown-but-present version (i.e. not "outdated").
-        private static Version DetectMetaVrCliVersion(string binaryPath)
+        private static Version DetectVersion(string binaryPath)
         {
             try
             {
@@ -271,7 +326,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
 
                 // GetAwaiter().GetResult() unwraps a faulted read (rather than wrapping it in an
                 // AggregateException as .Result would); either way the outer catch degrades to null.
-                return ParseCliVersion($"{stdout.GetAwaiter().GetResult()}\n{stderr.GetAwaiter().GetResult()}");
+                return ParseVersion($"{stdout.GetAwaiter().GetResult()}\n{stderr.GetAwaiter().GetResult()}");
             }
             catch
             {
@@ -280,7 +335,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         }
 
         // Extracts the first "major.minor[.patch]" from arbitrary text (e.g. "metavr 1.5.0", "v1.5").
-        internal static Version ParseCliVersion(string text)
+        internal static Version ParseVersion(string text)
         {
             if (string.IsNullOrEmpty(text))
             {
@@ -294,7 +349,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             }
 
             // TryParse (not Parse) so an out-of-Int32-range component fails closed to null like other
-            // unparseable input, rather than throwing out of GetMetaVrCliState.
+            // unparseable input, rather than throwing out of GetState.
             if (!int.TryParse(match.Groups[1].Value, out var major)
                 || !int.TryParse(match.Groups[2].Value, out var minor))
             {

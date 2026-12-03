@@ -96,7 +96,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
     /// Installed packages + their versions come from the Unity Package Manager; if the SDK is embedded
     /// in the project (not a UPM package), it falls back to the OVRPlugin version via <see cref="ToolUsage"/>.
     /// Release notes come from the public Dev Center changelog endpoint
-    /// (https://developers.meta.com/horizon/changelog/package/{slug}), fetched per installed package via
+    /// (https://developers.meta.com/vr/changelog/package/{slug}), fetched per installed package via
     /// <see cref="RemoteJsonContentDownloader"/>. Per-version highlights prefer the AI-generated
     /// <c>release_notes_summary</c> when the endpoint provides it, then the "What's New" section, then the
     /// first bullet points.
@@ -147,11 +147,11 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         private const string AgentBridgePackageId = "com.meta.xr.ai.agentbridge";
 
         // Human-facing release-notes hub (fallback target when a per-version link can't be built).
-        public const string ReleaseNotesBaseUrl = "https://developers.meta.com/horizon/release-notes/";
+        public const string ReleaseNotesBaseUrl = "https://developers.meta.com/vr/release-notes/";
 
         // Per-package, per-version notes page — the same target the release-notes hub links each entry
         // to: {DownloadsPackageBaseUrl}{slug}/{major}.0?view=full_width.
-        private const string DownloadsPackageBaseUrl = "https://developers.meta.com/horizon/downloads/package/";
+        private const string DownloadsPackageBaseUrl = "https://developers.meta.com/vr/downloads/package/";
 
         /// <summary>
         /// The human-facing "Full release notes" URL for a release entry: the per-version notes page of
@@ -402,7 +402,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             {
                 _clearCacheOnReload = false;
                 ClearHttpCache();
-                ResetCliVersionProbe();
+                MetaVrCli.ResetVersionProbe();
             }
 
             Refresh();
@@ -420,7 +420,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             }
 
             ClearHttpCache();
-            ResetCliVersionProbe();
+            MetaVrCli.ResetVersionProbe();
             Refresh();
         }
 
@@ -542,7 +542,6 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
 
         private const string SimKey = "MetaXR.SdkUpgrader.SimVersionsBehind";
         private const string AiKey = "MetaXR.SdkUpgrader.AiBridgeOverride"; // -1 unset, 0 false, 1 true
-        private const string CliKey = "MetaXR.SdkUpgrader.MetaVrCliOverride"; // -1 unset, else MetaVrCliState value
 
         // >= 0 forces "update available N versions behind" with mock releases; -1 = use real data.
         internal static int SimVersionsBehind
@@ -569,18 +568,14 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
             }
         }
 
-        // null = use real detection; else force a specific metavr CLI state (debug menu).
+        // null = use real detection; else force a specific metavr CLI state (debug menu). Shared with
+        // every metavr CLI consumer; set here so the SDK Upgrader window also re-renders.
         internal static MetaVrCliState? MetaVrCliStateOverride
         {
-            get
-            {
-                var v = SessionState.GetInt(CliKey, -1);
-                return v < 0 ? (MetaVrCliState?)null : (MetaVrCliState)v;
-            }
+            get => MetaVrCli.StateOverride;
             set
             {
-                SessionState.SetInt(CliKey, value.HasValue ? (int)value.Value : -1);
-                ResetCliVersionProbe();
+                MetaVrCli.StateOverride = value;
                 NotifyChanged();
             }
         }
@@ -592,7 +587,7 @@ namespace Meta.XR.Guides.Editor.SdkUpgrader
         {
             SessionState.EraseInt(SimKey);
             SessionState.EraseInt(AiKey);
-            SessionState.EraseInt(CliKey);
+            MetaVrCli.StateOverride = null;
             NotifyChanged();
         }
 

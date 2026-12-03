@@ -36,20 +36,7 @@ namespace Meta.XR.RuntimeOptimizer.Editor.PerformanceInsight
     {
         private const int kAdbCommandTimeoutMs = 30000;
         private const int kGpuProfilerCommandTimeoutMs = 10000;
-
-        /// <summary>Seconds of render stage trace run after a launch so What If can profile the GPU.</summary>
-        /// <remarks>
-        /// The shortest duration the tool's <c>-t=N</c> form accepts. Nothing consumes this trace --
-        /// it only has to run and finish -- so there is nothing to gain from a longer one, and every
-        /// extra second is added to the wait behind the Launch button.
-        /// </remarks>
         private const int kRenderStagePrimeSeconds = 1;
-
-        /// <summary>How long to wait for init to report the GPU profiling service running.</summary>
-        /// <remarks>
-        /// init only has to fork an already-installed service, so this is generous. It bounds the
-        /// cold path; the warm path returns on the first poll without ever sleeping.
-        /// </remarks>
         private const int kGpuServiceReadyTimeoutMs = 5000;
         private const int kGpuServiceReadyPollMs = 250;
         static private int unprofiledAppPid = -1;
@@ -66,25 +53,13 @@ namespace Meta.XR.RuntimeOptimizer.Editor.PerformanceInsight
         /// </remarks>
         private const int kFileTransferTimeoutMs = 300000;
 
-        static private OVRADBTool adbTool = CreateAdbTool();
+        static internal OVRADBTool adbTool = CreateAdbTool();
         static private Thread captureThread = null;
         static private List<string> connectedDevices = new List<string>();
         private const string outFile = "/data/misc/perfetto-traces/trace";
-        private const string gpuStreamFlushOutFile = "/data/misc/perfetto-traces/ro_gpu_stream_flush";
         static private System.Object lockObj = new System.Object();
         static private int metricProcessWorkInQueue = 0;
         static public int lastKnownPID = -1;
-
-        /// <summary>Set when the app may have started a render stage trace of its own.</summary>
-        /// <remarks>See <see cref="FlushGpuStreamAfterAppTrace"/>.</remarks>
-        static private volatile bool appGpuTraceMayBeReleased = false;
-
-        /// <summary>The app process that has already returned a quick perf GPU time.</summary>
-        /// <remarks>
-        /// From then on the app answers a quick perf requested while frozen from that cached value
-        /// instead of tracing. Before it, the first freeze of every launch traces.
-        /// </remarks>
-        static private int appGpuTimeCachedPid = -1;
 
         static private string LowOverheadCaptureConfig = @"
 buffers {
@@ -157,12 +132,6 @@ trigger_config {
         // while differing 5.7% across durations, so it is bias rather than noise -- and CPU
         // run-to-run spread is 7x worse at 1000ms. 3000ms costs the same wall time as 2000ms
         // because fixed perfetto setup dominates, so there is nothing to buy by going shorter.
-        //
-        // Keep gpu_renderstage out. The only metric render stages feed is "binning" (Binning pass
-        // time per frame), which no insight reads; GPU frame time, MSAA and bin count come from
-        // surface workloads and the rest from the GPU counters. Without them the trace loses its
-        // per-stage slices (Bin, Render, LoadColor, StoreColor, StoreDepthStencil), which only
-        // matter when reading it by hand.
         static private string captureConfig = @"
 buffers {
   size_kb: 4096
@@ -217,32 +186,13 @@ data_sources {
       disabled_categories: ""gpu_renderstage""
       disabled_categories: ""gpu_surface_workload""
       enabled_categories: ""gpu_profiling_service""
+      enabled_categories: ""gpu_renderstage""
       enabled_categories: ""gpu_surface_workload""
+      enabled_categories: ""vulkan_os_layer""
     }
   }
 }
 duration_ms: 3000
-";
-
-        // Its trace is thrown away; see FlushGpuStreamAfterAppTrace for why it runs at all. Surface
-        // workloads only, like captureConfig, so it stays off the render stage crash path.
-        static private string GpuStreamFlushConfig = @"
-buffers {
-  size_kb: 4096
-  fill_policy: DISCARD
-}
-data_sources {
-  config {
-    name: ""track_event""
-    target_buffer: 0
-    track_event_config {
-      disabled_categories: ""*""
-      enabled_categories: ""gpu_profiling_service""
-      enabled_categories: ""gpu_surface_workload""
-    }
-  }
-}
-duration_ms: 1000
 ";
 
         static public string RemoveLastFolderFromPath(string path)
@@ -329,13 +279,27 @@ duration_ms: 1000
             return false;
         }
 
-        /// <summary>True while the background capture thread is alive and issuing adb commands.</summary>
-        /// <remarks>
-        /// <c>OVRADBTool</c> keeps its stdout and stderr StringBuilders in instance fields that every
-        /// <c>RunCommand</c> reassigns and then nulls out, so two threads sharing one tool overwrite
-        /// each other's output. Main-thread pollers must consult this before touching adb, or they
-        /// corrupt whatever the capture thread is reading.
-        /// </remarks>
+        /// <summary>Like <see cref="isDetailedGPUServiceEnabled"/>, but null when adb could not answer.</summary>
+        static public bool? TryIsDetailedGPUServiceEnabled()
+        {
+            if (adbTool == null || !adbTool.isReady || connectedDevices.Count == 0)
+            {
+                return null;
+            }
+
+            string outputString;
+            string errorString;
+            int code = adbTool.RunCommand(
+                new string[] { "-s", connectedDevices[0], "shell getprop debug.egl.profiler" },
+                PerfettoCapture, out outputString, out errorString);
+            if (code != 0)
+            {
+                return null;
+            }
+            return outputString.Contains("1");
+        }
+
+        // OVRADBTool is not safe to use concurrently with the capture thread.
         static public bool IsCaptureThreadRunning()
         {
             return captureThread != null && captureThread.IsAlive;
@@ -666,7 +630,6 @@ duration_ms: 1000
             }
         }
 
-        /// <returns>False when no device could be resolved, so the caller skips pull and screenshot.</returns>
         static public bool IssuePerfettoCapture(bool screenshot, string packageName, bool lowOverhead = false)
         {
             RO.Util.DebugLog("Issue perfetto capture");
@@ -681,10 +644,7 @@ duration_ms: 1000
 
             if (devices.Count == 0)
             {
-                // Deliberately leaves connectedDevices alone. GetDevices cannot tell "no headset
-                // attached" from "that adb call failed" -- it discards the exit code and returns an
-                // empty list either way -- so publishing this result turns one bad round trip into
-                // a phantom headset_disconnection that kills the capture from the editor's Update.
+                // Preserve the last known device list when enumeration fails.
                 UnityEngine.Debug.LogError(
                     "adb no adb device found; leaving the known device list untouched");
                 return false;
@@ -706,7 +666,7 @@ duration_ms: 1000
             Thread.Sleep(2000);
         }
 
-        private static string BuildGpuProfilerArmCommand(string packageName)
+        internal static string BuildGpuProfilerArmCommand(string packageName)
         {
             string armTarget = string.IsNullOrEmpty(packageName) ? "" : $" {packageName}";
             return $"shell ovrgpuprofiler -e{armTarget}";
@@ -723,30 +683,8 @@ duration_ms: 1000
             return !string.IsNullOrEmpty(statusOutput) && statusOutput.Contains("is disabled");
         }
 
-        /// <summary>
-        /// Put the GPU driver in detailed profiling mode, starting the profiling service if it is
-        /// not already up. Must run before any capture that reads GPU data, and before the app
-        /// being analysed is launched.
-        /// </summary>
-        /// <remarks>
-        /// gpuprofserver produces every GPU track in a capture. `gpuprofilingservice.rc` declares
-        /// its init service `disabled`, and starts it at boot only when
-        /// `persist.vr.gpuprofilingservice` is set, so on a normal headset it is simply not running
-        /// after a reboot. Perfetto never starts it -- naming `gpu.renderstages.oculus` in the
-        /// capture config while the service is down still records zero GPU slices -- so a capture
-        /// taken in that state reaches the user as `GPU: 0.00ms`.
-        ///
-        /// Enabling is necessary but not sufficient, and the ordering is the whole game: detailed
-        /// profiling is injected into a process at Vulkan/GL init, so `-e` "only applies to
-        /// applications started after this mode is started". <see cref="Init"/> issues this before
-        /// launching the app, which is the call that matters. Arming next to the capture, as this
-        /// also does, cannot rescue a process that is already running -- it only leaves the device
-        /// ready for the next launch.
-        ///
-        /// The status read before the enable is what lets the capture path tell the user which of
-        /// those two situations it is in, rather than reporting an unexplained missing metric.
-        /// </remarks>
-        private static bool ArmGpuProfiler(string packageName)
+        // Detailed profiling must be enabled before the app initializes Vulkan.
+        internal static bool ArmGpuProfiler(string packageName)
         {
             if (adbTool == null || !adbTool.isReady || connectedDevices.Count == 0)
             {
@@ -778,7 +716,7 @@ duration_ms: 1000
             return true;
         }
 
-        private static bool ServiceStateIsRunning(string getpropOutput)
+        internal static bool ServiceStateIsRunning(string getpropOutput)
         {
             if (string.IsNullOrEmpty(getpropOutput))
             {
@@ -849,7 +787,6 @@ duration_ms: 1000
             }
         }
 
-        /// <summary>Reads the gpuprofserver pid, or empty when it is not running.</summary>
         internal static string GpuServicePid()
         {
             if (adbTool == null || !adbTool.isReady || connectedDevices.Count == 0)
@@ -866,13 +803,6 @@ duration_ms: 1000
             return code == 0 && outputString != null ? outputString.Trim() : string.Empty;
         }
 
-        /// <summary>True when a capture taken now cannot contain GPU data for the app.</summary>
-        /// <remarks>
-        /// Split out from <see cref="ReportIfAppPredatesGpuProfiler"/> so the rule is testable. It
-        /// holds for as long as the un-instrumented process lives, not only for the capture that
-        /// armed the device: the device reads as armed from the second capture onward while that
-        /// process stays exactly as un-instrumented as it was.
-        /// </remarks>
         internal static bool CaptureCannotHaveGpuData(int unprofiledPid, int appPid)
         {
             return appPid != -1 && appPid == unprofiledPid;
@@ -891,27 +821,9 @@ duration_ms: 1000
                 "so this capture will have no GPU or MSAA data. Relaunch the app to collect them.");
         }
 
-        /// <summary>Serialises the render stage trace against a capture.</summary>
-        /// <remarks>
-        /// A running <c>-t</c> takes the GPU profiling stream: one spanning a capture leaves the
-        /// trace with zero GPU slices, and a second <c>-t</c> started while one is in flight fails
-        /// outright with "Failed to start render stage tracing".
-        /// </remarks>
+        // A render-stage prime must finish before Perfetto consumes the same stream.
         private static readonly object renderStagePrimeLock = new object();
 
-        /// <summary>
-        /// Runs a short render stage trace to completion so the app's own GPU profiling, which What
-        /// If depends on, starts working. Must never overlap a capture.
-        /// </summary>
-        /// <remarks>
-        /// Arming with <c>ovrgpuprofiler -e</c> only puts the GPU driver into detailed mode; the
-        /// runtime's <c>StartGpuProfiling</c> still fails until a <c>-t</c> has run. Captures need a
-        /// GPU session to have run only after the app stops a trace of its own, and get one from
-        /// <see cref="FlushGpuStreamAfterAppTrace"/>.
-        ///
-        /// Every GPU session risks the Adreno GPU profiler layer crashing the app as the session
-        /// starts (T291081389), so this runs once per launch and from nowhere else.
-        /// </remarks>
         internal static void PrimeRenderStageStream()
         {
             lock (renderStagePrimeLock)
@@ -927,20 +839,12 @@ duration_ms: 1000
                 return;
             }
 
-            // The relaunched app holds no trace, and this run is a GPU session in its own right.
-            appGpuTraceMayBeReleased = false;
-
             string outputString;
             string errorString;
-
-            // -t=N is the duration form. A bare "-t N" is not: it parses as the flag with no
-            // argument, silently runs the 0.1s default and leaves the N as a stray token.
             string servicePidBefore = GpuServicePid();
             int code = adbTool.RunCommand(
                 new string[] { "-s", connectedDevices[0], "shell ovrgpuprofiler -t=" + kRenderStagePrimeSeconds },
                 PerfettoCapture, out outputString, out errorString, null, kGpuProfilerCommandTimeoutMs);
-
-            RO.Util.DebugLog("adb ovrgpuprofiler -t : " + outputString);
 
             string combinedOutput = (outputString ?? string.Empty) + "\n" +
                 (errorString ?? string.Empty);
@@ -948,20 +852,13 @@ duration_ms: 1000
             string servicePidAfter = GpuServicePid();
             bool serviceRestarted = !string.IsNullOrEmpty(servicePidBefore) &&
                 !string.IsNullOrEmpty(servicePidAfter) && servicePidBefore != servicePidAfter;
-
-            // The tool reports both of these and still exits 0, so neither is worth swallowing.
             if (code != 0 ||
                 string.IsNullOrEmpty(outputString) ||
-                outputString.Contains("No render stage data") ||
                 reportedStartFailure)
             {
-                // A warning, not an error: Bottleneck Analysis is unaffected, and the common cause
-                // is benign -- the app has not started rendering yet -- so the message only has to
-                // be visible enough to explain an empty What If.
                 RO.Util.DebugLogWarning(
-                    "Could not run the render stage trace What If analysis needs (exit " + code + "); " +
-                    "What If may return no results until the app is relaunched. " + outputString + " " +
-                    errorString);
+                    "Could not start the render stage stream (exit " + code + "); this capture will " +
+                    "likely report 0.00ms GPU time. " + outputString + " " + errorString);
             }
 
             if (code == 0 && !reportedStartFailure && !serviceRestarted && lastKnownPID != -1)
@@ -969,60 +866,6 @@ duration_ms: 1000
                 renderStagePrimedAppPid = lastKnownPID;
                 renderStagePrimedServicePid = servicePidAfter;
             }
-        }
-
-        /// <summary>Call before asking the app for a quick perf.</summary>
-        internal static void NoteQuickPerfRequested(bool frozen)
-        {
-            if (!frozen || appGpuTimeCachedPid == -1 || appGpuTimeCachedPid != lastKnownPID)
-            {
-                appGpuTraceMayBeReleased = true;
-            }
-        }
-
-        internal static void NoteQuickPerfReceived(float gpuFrameTime)
-        {
-            if (gpuFrameTime > 0.0f)
-            {
-                appGpuTimeCachedPid = lastKnownPID;
-            }
-        }
-
-        /// <summary>Call before starting What If, which traces render stages in the app.</summary>
-        internal static void NoteAppGpuTraceStarted()
-        {
-            appGpuTraceMayBeReleased = true;
-        }
-
-        /// <summary>
-        /// Runs a throwaway GPU session so the capture after it gets GPU data. Call with
-        /// <see cref="renderStagePrimeLock"/> held.
-        /// </summary>
-        /// <remarks>
-        /// When the app stops a render stage trace of its own, which it does when a capture starts
-        /// and on unfreeze, the next GPU session on the device gets no GPU slices or surface
-        /// workloads at all, however long it runs; the one after it is complete. Re-arming with
-        /// <c>-e</c> or a session with only the profiling service enabled does not clear it.
-        /// </remarks>
-        private static void FlushGpuStreamAfterAppTrace()
-        {
-            if (!appGpuTraceMayBeReleased)
-            {
-                return;
-            }
-            appGpuTraceMayBeReleased = false;
-
-            string outputString;
-            string errorString;
-            int code = adbTool.RunCommand(
-                new string[] { "-s", connectedDevices[0], "shell perfetto -c - --txt -o " + gpuStreamFlushOutFile },
-                PerfettoCapture, out outputString, out errorString, GpuStreamFlushConfig,
-                kGpuProfilerCommandTimeoutMs);
-            RO.Util.DebugLog("adb perfetto GPU stream flush: exit " + code + " " + outputString + " " + errorString);
-
-            adbTool.RunCommand(
-                new string[] { "-s", connectedDevices[0], "shell rm -f " + gpuStreamFlushOutFile },
-                PerfettoCapture, out outputString, out errorString);
         }
 
         private static void ReportGpuServiceNotReady(string lastState)
@@ -1037,9 +880,9 @@ duration_ms: 1000
         {
             ClearPerfettoCapture();
 
-            // Only the full capture reads GPU data; the low-overhead config has none. Init arms the
-            // profiler too, but it can be skipped there, and this is the call site that actually
-            // depends on it.
+            // Only the full capture reads render stages; the low-overhead config has none. Init
+            // arms the profiler too, but it can be skipped there, and this is the call site that
+            // actually depends on it.
             if (!lowOverhead && ArmGpuProfiler(packageName))
             {
                 WaitForGpuProfilingService();
@@ -1055,10 +898,6 @@ duration_ms: 1000
 
             lock (renderStagePrimeLock)
             {
-                if (!lowOverhead)
-                {
-                    FlushGpuStreamAfterAppTrace();
-                }
                 RunPerfettoCapture(lowOverhead, packageName);
             }
         }
@@ -1211,110 +1050,6 @@ duration_ms: 1000
             return outputString.Contains(packageName + "/");
         }
 
-        private const string kGpuProfilerLayerLibrary = "libVkLayer_ADRENO_qprofiler.so";
-
-        internal enum AppCrashKind
-        {
-            None,
-            GpuProfilerLayer,
-            Other,
-        }
-
-        /// <summary>Classifies the native crash, if any, that a crash log buffer records for the app.</summary>
-        /// <remarks>
-        /// crash_dump logs the crashing thread's backtrace under a
-        /// <c>pid: N, tid: M, name: T  &gt;&gt;&gt; package &lt;&lt;&lt;</c> header, and the frames
-        /// themselves carry crash_dump's pid, so they can only be tied to the app through that
-        /// header. A frame in the Adreno profiler layer is the driver crash a GPU profiling session
-        /// can set off when it starts against a running app; it kills the app, and the Editor only
-        /// sees the connection drop.
-        /// </remarks>
-        internal static AppCrashKind ClassifyAppCrash(string crashLog, int appPid)
-        {
-            if (string.IsNullOrEmpty(crashLog) || appPid <= 0)
-            {
-                return AppCrashKind.None;
-            }
-
-            string backtraceHeader = "pid: " + appPid + ", tid: ";
-            string fatalSignal = "pid " + appPid + " (";
-            var kind = AppCrashKind.None;
-            bool inAppBacktrace = false;
-
-            foreach (var line in crashLog.Split('\n'))
-            {
-                if (line.Contains("*** *** ***"))
-                {
-                    inAppBacktrace = false;
-                }
-                else if (line.Contains(", tid: ") && line.Contains(">>> "))
-                {
-                    inAppBacktrace = line.Contains(backtraceHeader);
-                    if (inAppBacktrace)
-                    {
-                        kind = AppCrashKind.Other;
-                    }
-                }
-                else if (inAppBacktrace && line.Contains(kGpuProfilerLayerLibrary))
-                {
-                    return AppCrashKind.GpuProfilerLayer;
-                }
-                else if (line.Contains("Fatal signal") && line.Contains(fatalSignal))
-                {
-                    kind = AppCrashKind.Other;
-                }
-            }
-
-            return kind;
-        }
-
-        private static AppCrashKind ReadAppCrashKind(int appPid)
-        {
-            if (adbTool == null || !adbTool.isReady || connectedDevices.Count == 0 || appPid <= 0)
-            {
-                return AppCrashKind.None;
-            }
-
-            string outputString;
-            string errorString;
-            try
-            {
-                int code = adbTool.RunCommand(
-                    new string[] { "-s", connectedDevices[0], "logcat -d -b crash" },
-                    PerfettoCapture, out outputString, out errorString, null, kAdbCommandTimeoutMs);
-                return code == 0 ? ClassifyAppCrash(outputString, appPid) : AppCrashKind.None;
-            }
-            catch (System.Exception ex)
-            {
-                RO.Util.DebugLog("Could not read the device crash log: " + ex.Message);
-                return AppCrashKind.None;
-            }
-        }
-
-        private static void ReportCaptureAppNotForeground(string packageName, int appPid)
-        {
-            switch (ReadAppCrashKind(appPid))
-            {
-                case AppCrashKind.GpuProfilerLayer:
-                    RO.Util.DebugLogError(
-                        "Aborting capture: " + packageName + " (pid " + appPid + ") was killed by a " +
-                        "crash in the headset's GPU profiler layer (" + kGpuProfilerLayerLibrary + ") " +
-                        "when the capture started GPU profiling. This is a known GPU driver issue, " +
-                        "not a bug in your app. Relaunch the app and capture again.");
-                    break;
-                case AppCrashKind.Other:
-                    RO.Util.DebugLogError(
-                        "Aborting capture: " + packageName + " (pid " + appPid + ") crashed during the " +
-                        "capture. Its backtrace is in the device crash log (adb logcat -b crash).");
-                    break;
-                default:
-                    RO.Util.DebugLogError(
-                        "Aborting capture: " + packageName + " is not the foreground app, so the " +
-                        "screenshot and trace would not be of the app being analysed");
-                    break;
-            }
-        }
-
         static private void IssueScreenShotCapture(string outName)
         {
             if (adbTool == null)
@@ -1405,15 +1140,18 @@ duration_ms: 1000
         /// </summary>
         static public bool IsDeviceAsleep()
         {
+            return TryIsDeviceAsleep() == true;
+        }
+
+        /// <summary>Like <see cref="IsDeviceAsleep"/>, but null when adb could not answer.</summary>
+        static public bool? TryIsDeviceAsleep()
+        {
             string output;
-            if (ExecuteADBCommand(new[] { "shell dumpsys power | grep \"mWakefulness=\"" }, out output))
+            if (!ExecuteADBCommand(new[] { "shell dumpsys power | grep \"mWakefulness=\"" }, out output))
             {
-                if (!string.IsNullOrEmpty(output) && output.Contains("Asleep"))
-                {
-                    return true;
-                }
+                return null;
             }
-            return false;
+            return !string.IsNullOrEmpty(output) && output.Contains("Asleep");
         }
 
         static public int CompareStringsAsHex(string filePath1, string filePath2)
@@ -1483,15 +1221,10 @@ duration_ms: 1000
 
             captureThread = new Thread(() =>
             {
-                // The main thread re-resolves the PID once a dead app cancels the capture.
-                int appPid = lastKnownPID;
                 if (onFirstExecute != null)
                 {
                     onFirstExecute();
                 }
-                // No device means no trace was written, so pulling one would read whatever the
-                // previous capture left on the device -- and PullPerfettoCapture indexes
-                // connectedDevices[0], which is empty in exactly this case.
                 if (!IssuePerfettoCapture(screenshot, packageName, lowOverhead))
                 {
                     if (onFinishedScreenshot != null)
@@ -1514,7 +1247,9 @@ duration_ms: 1000
 
                 if (!IsPackageForeground(packageName))
                 {
-                    ReportCaptureAppNotForeground(packageName, appPid);
+                    RO.Util.DebugLogError(
+                        "Aborting capture: " + packageName + " is not the foreground app, so the " +
+                        "screenshot and trace would not be of the app being analysed");
                     if (onFinishedScreenshot != null)
                     {
                         onFinishedScreenshot();

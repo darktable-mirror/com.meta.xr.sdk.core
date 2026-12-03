@@ -399,28 +399,28 @@ public class OVRSceneManager : MonoBehaviour
 
     internal static class Development
     {
-        [Conditional("DEVELOPMENT_BUILD"), Conditional("UNITY_EDITOR")]
+        [Conditional("DEBUG"), Conditional("UNITY_EDITOR"), Conditional("UNITY_ENABLE_CHECKS")]
         public static void Log(string context, string message, GameObject gameObject = null) =>
             Debug.Log($"[{context}] {message}", gameObject);
 
-        [Conditional("DEVELOPMENT_BUILD"), Conditional("UNITY_EDITOR")]
+        [Conditional("DEBUG"), Conditional("UNITY_EDITOR"), Conditional("UNITY_ENABLE_CHECKS")]
         public static void LogWarning(string context, string message, GameObject gameObject = null) =>
             Debug.LogWarning($"[{context}] {message}", gameObject);
 
-        [Conditional("DEVELOPMENT_BUILD"), Conditional("UNITY_EDITOR")]
+        [Conditional("DEBUG"), Conditional("UNITY_EDITOR"), Conditional("UNITY_ENABLE_CHECKS")]
         public static void LogError(string context, string message, GameObject gameObject = null) =>
             Debug.LogError($"[{context}] {message}", gameObject);
     }
 
-    [Conditional("DEVELOPMENT_BUILD"), Conditional("UNITY_EDITOR")]
+    [Conditional("DEBUG"), Conditional("UNITY_EDITOR"), Conditional("UNITY_ENABLE_CHECKS")]
     static void Log(string message, GameObject gameObject = null) =>
         Development.Log(nameof(OVRSceneManager), message, gameObject);
 
-    [Conditional("DEVELOPMENT_BUILD"), Conditional("UNITY_EDITOR")]
+    [Conditional("DEBUG"), Conditional("UNITY_EDITOR"), Conditional("UNITY_ENABLE_CHECKS")]
     static void LogWarning(string message, GameObject gameObject = null) =>
         Development.LogWarning(nameof(OVRSceneManager), message, gameObject);
 
-    [Conditional("DEVELOPMENT_BUILD"), Conditional("UNITY_EDITOR")]
+    [Conditional("DEBUG"), Conditional("UNITY_EDITOR"), Conditional("UNITY_ENABLE_CHECKS")]
     static void LogError(string message, GameObject gameObject = null) =>
         Development.LogError(nameof(OVRSceneManager), message, gameObject);
 

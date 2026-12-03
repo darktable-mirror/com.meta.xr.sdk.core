@@ -44,7 +44,7 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
     /// so on release we wait a brief grace for the tail partial and finalize from the latest partial.
     /// A busy/failed start self-heals by recreating the recognizer once.
     /// </summary>
-    internal class SiDictationController : MonoBehaviour, IDictationSource
+    internal class SiDictationController : MonoBehaviour, IDictationSource, IVoiceModelStatusSource
     {
         // android.speech.SpeechRecognizer error codes.
         private const int ErrorSpeechTimeout = 6;
@@ -60,16 +60,19 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
         public event Action<string> OnPartialTranscriptionUpdate;
         public event Action<string> OnTranscriptionFinalized;
         public event Action<string> OnDictationError;
+        public event Action<bool> OnModelPreparingChanged;
 
         private readonly DictationTranscriptAccumulator _accumulator = new DictationTranscriptAccumulator();
         private AndroidJavaObject _activity;
         private AndroidJavaObject _recognizer;
         private SiRecognitionListener _listener;
+        private SiModelDownloadListener _downloadListener;
         private SynchronizationContext _unityContext;
 
         private State _state = State.Idle;
         private bool _busyRetried;
         private bool _modelDownloadRequested;
+        private bool _modelPreparing;
         private string _lastPartial = "";
         private Coroutine _watchdog;
 
@@ -91,6 +94,10 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
             _listener.OnPartial += HandlePartial;
             _listener.OnFinal += HandleFinal;
             _listener.OnError += HandleError;
+
+            _downloadListener = new SiModelDownloadListener(_unityContext);
+            _downloadListener.OnSuccess += HandleModelReady;
+            _downloadListener.OnError += HandleModelDownloadError;
         }
 
         public void Toggle()
@@ -196,7 +203,10 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
             if (_state == State.Idle)
             {
                 ResetRecognizer();
+                return;
             }
+
+            HandleModelReady();
         }
 
         private void HandlePartial(string text)
@@ -254,6 +264,8 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
             // just restart to keep capturing; if they've released, finalize what we have.
             if (code == ErrorNoMatch || code == ErrorSpeechTimeout)
             {
+                // Recognition ran, so the model is available even if the download never reported back.
+                HandleModelReady();
                 CommitSegment(_lastPartial);
                 if (_state == State.Listening)
                 {
@@ -274,7 +286,8 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
                 _accumulator.Reset();
                 _lastPartial = "";
                 ResetRecognizer();
-                OnDictationError?.Invoke($"On-device speech model for {Language} is downloading — try again shortly.");
+                _modelPreparing = true;
+                OnModelPreparingChanged?.Invoke(true);
                 return;
             }
 
@@ -371,8 +384,39 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
             RunRecognizer(r =>
             {
                 using var intent = SiAsr.BuildMicIntent(Language, true);
-                r.Call("triggerModelDownload", intent);
+                try
+                {
+                    using var executor = _activity.Call<AndroidJavaObject>("getMainExecutor");
+                    r.Call("triggerModelDownload", intent, executor, _downloadListener);
+                }
+                catch (Exception e)
+                {
+                    // The listener overload is API 34+. Without it, readiness is detected on the next
+                    // session that reaches onReadyForSpeech (see HandleReady).
+                    Debug.LogWarning($"[SiAsr] triggerModelDownload with a listener failed, falling back: {e.Message}");
+                    r.Call("triggerModelDownload", intent);
+                }
             });
+        }
+
+        private void HandleModelReady()
+        {
+            if (!_modelPreparing)
+            {
+                return;
+            }
+
+            _modelPreparing = false;
+            OnModelPreparingChanged?.Invoke(false);
+        }
+
+        private void HandleModelDownloadError(int code)
+        {
+            // onError is terminal for this download request; a retry starts a new one and re-enters
+            // Preparing through ERROR_LANGUAGE_UNAVAILABLE.
+            _modelDownloadRequested = false;
+            _modelPreparing = false;
+            OnDictationError?.Invoke($"On-device speech model download failed (error {code}). Try again.");
         }
 
         private void RunRecognizer(Action<AndroidJavaObject> action)

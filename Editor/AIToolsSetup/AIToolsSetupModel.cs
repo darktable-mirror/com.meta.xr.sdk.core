@@ -59,11 +59,6 @@ namespace Meta.XR.Editor
         internal StepState Step2State { get; private set; } = StepState.Incomplete;
         internal StepState Step3State { get; private set; } = StepState.Incomplete;
 
-        // Windows Firewall sub-step (Windows-only; tracked independently so it never blocks Step 1 on
-        // other platforms or for users who haven't set it up yet).
-        internal StepState FirewallState { get; private set; } = StepState.Incomplete;
-        internal string FirewallError { get; private set; }
-
         /// <summary>State of a single one-click ADB action, rendered as a sub-step inside a product card.</summary>
         internal class DeviceAction
         {
@@ -74,7 +69,10 @@ namespace Meta.XR.Editor
 
         // AgentBridge card: `adb reverse` sub-step (device -> host) so the in-headset assistant reaches the
         // Remote Agent Server at 127.0.0.1. Re-runnable; also configured automatically on server start.
-        internal DeviceAction AdbReverse { get; } = new();
+        // Static so every AI Tools window and the Immersive Debugger settings show the same result.
+        internal static DeviceAction AgentBridgeReverse { get; } = new();
+        internal static event Action AgentBridgeReverseChanged;
+        internal DeviceAction AdbReverse => AgentBridgeReverse;
 
         // XR Operator card: the device setup a Quest APK build needs, run as one action. HeadsetSetup is
         // the overall state behind the button; the steps below are its checklist, in run order.
@@ -136,9 +134,8 @@ namespace Meta.XR.Editor
 
         /// <summary>
         /// Raised by a provider when an async prerequisite probe lands, so open windows re-derive
-        /// their step state. Mirrors <see cref="WindowsFirewallUtility.StatusChanged"/>: providers
-        /// cannot call the window directly because the assembly dependency runs the other way
-        /// (providers reference AIToolsSetup, not vice versa).
+        /// their step state. Providers cannot call the window directly because the assembly
+        /// dependency runs the other way (providers reference AIToolsSetup, not vice versa).
         /// </summary>
         internal static event Action ProviderStateChanged;
 
@@ -260,95 +257,7 @@ namespace Meta.XR.Editor
                 Step3SuccessDetail = AIToolsSetupStrings.ConnectionStatus.ConnectionVerified;
             }
 
-            RefreshFirewallState();
             RefreshProjectSetupState();
-        }
-
-        // --- Windows Firewall sub-step ---
-
-        /// <summary>
-        /// Re-derives <see cref="FirewallState"/> from the shared firewall cache. Called when the rule is
-        /// changed outside the wizard (e.g. the Meta/Internal debug menu) so the open window stays in sync.
-        /// </summary>
-        internal void SyncFirewallState() => RefreshFirewallState();
-
-        private void RefreshFirewallState()
-        {
-            // Not applicable off Windows — treat as satisfied so it never renders as pending.
-            if (!IsWindows())
-            {
-                FirewallState = StepState.Complete;
-                return;
-            }
-
-            // Don't clobber an in-flight configure or a sticky error from a previous attempt.
-            if (FirewallState == StepState.Processing || FirewallState == StepState.Error)
-            {
-                return;
-            }
-
-            if (WindowsFirewallUtility.CachedStatus == FirewallRuleStatus.Unknown)
-            {
-                // Kick off a one-shot async check; the UI refreshes when it completes.
-                FirewallState = StepState.Processing;
-                WindowsFirewallUtility.RefreshStatus(() =>
-                {
-                    MapFirewallStateFromCache();
-                    _onStateChanged?.Invoke();
-                });
-                return;
-            }
-
-            MapFirewallStateFromCache();
-        }
-
-        private void MapFirewallStateFromCache()
-        {
-            FirewallState = WindowsFirewallUtility.CachedStatus switch
-            {
-                FirewallRuleStatus.Configured => StepState.Complete,
-                FirewallRuleStatus.NotSupported => StepState.Complete,
-                FirewallRuleStatus.Checking => StepState.Processing,
-                _ => StepState.Incomplete,
-            };
-        }
-
-        internal async Task EnsureFirewallAsync()
-        {
-            if (FirewallState == StepState.Processing)
-            {
-                return;
-            }
-
-            FirewallState = StepState.Processing;
-            FirewallError = null;
-            _onStateChanged?.Invoke();
-
-            try
-            {
-                var (success, error) = await WindowsFirewallUtility.EnsureInboundRuleAsync(
-                    WindowsFirewallUtility.BridgePorts());
-
-                if (success)
-                {
-                    FirewallState = StepState.Complete;
-                    FirewallError = null;
-                }
-                else
-                {
-                    FirewallState = StepState.Error;
-                    FirewallError = error ?? AIToolsSetupStrings.Firewall.NotConfigured;
-                }
-            }
-            catch (Exception e)
-            {
-                FirewallState = StepState.Error;
-                FirewallError = e.Message;
-            }
-            finally
-            {
-                _onStateChanged?.Invoke();
-            }
         }
 
         // --- Per-card ADB sub-steps ---
@@ -357,18 +266,41 @@ namespace Meta.XR.Editor
         /// Configures <c>adb reverse</c> for the AgentBridge Remote Server port(s) on every authorized device
         /// (device -> host), so a Quest build's in-headset assistant can reach the server at <c>127.0.0.1</c>.
         /// </summary>
-        internal Task EnsureAgentBridgeReverseAsync()
+        internal Task EnsureAgentBridgeReverseAsync() => RunAgentBridgeReverseAsync();
+
+        /// <inheritdoc cref="EnsureAgentBridgeReverseAsync"/>
+        internal static Task RunAgentBridgeReverseAsync()
         {
+            if (AgentBridgeReverse.State == StepState.Processing)
+            {
+                return Task.CompletedTask;
+            }
+
+            string sdkPath;
+            IReadOnlyList<int> ports;
             // Resolve the SDK path and ports on the main thread: ReversePorts() reads EditorPrefs
             // (RemoteAgentSettings.Port), which throws off the main thread.
-            var sdkPath = OVRConfig.Instance.GetAndroidSDKPath();
-            var ports = AdbSetupUtility.ReversePorts();
+            try
+            {
+                sdkPath = OVRConfig.Instance.GetAndroidSDKPath();
+                ports = AdbSetupUtility.ReversePorts();
+            }
+            catch (Exception e)
+            {
+                AgentBridgeReverse.State = StepState.Error;
+                AgentBridgeReverse.Error = e.Message;
+                AgentBridgeReverse.Detail = null;
+                AgentBridgeReverseChanged?.Invoke();
+                return Task.CompletedTask;
+            }
+
             return RunDeviceActionAsync(
-                AdbReverse,
+                AgentBridgeReverse,
                 () => AdbSetupUtility.ConfigureReverse(sdkPath, ports),
                 result => string.Format(
                     AIToolsSetupStrings.Device.ReverseConfiguredFormat,
-                    result.AuthorizedDeviceCount, string.Join(", ", ports)));
+                    result.AuthorizedDeviceCount, string.Join(", ", ports)),
+                () => AgentBridgeReverseChanged?.Invoke());
         }
 
         /// <summary>
@@ -552,10 +484,17 @@ namespace Meta.XR.Editor
             return finished == work ? (false, await work) : (true, default);
         }
 
-        private async Task RunDeviceActionAsync(
+        private Task RunDeviceActionAsync(
             DeviceAction action,
             Func<AdbSetupUtility.DeviceResult> run,
-            Func<AdbSetupUtility.DeviceResult, string> describeSuccess)
+            Func<AdbSetupUtility.DeviceResult, string> describeSuccess) =>
+            RunDeviceActionAsync(action, run, describeSuccess, () => _onStateChanged?.Invoke());
+
+        private static async Task RunDeviceActionAsync(
+            DeviceAction action,
+            Func<AdbSetupUtility.DeviceResult> run,
+            Func<AdbSetupUtility.DeviceResult, string> describeSuccess,
+            Action onStateChanged)
         {
             if (action.State == StepState.Processing)
             {
@@ -564,7 +503,7 @@ namespace Meta.XR.Editor
 
             action.State = StepState.Processing;
             action.Error = null;
-            _onStateChanged?.Invoke();
+            onStateChanged();
 
             try
             {
@@ -596,7 +535,7 @@ namespace Meta.XR.Editor
             }
             finally
             {
-                _onStateChanged?.Invoke();
+                onStateChanged();
             }
         }
 
@@ -724,9 +663,9 @@ namespace Meta.XR.Editor
             return null;
         }
 
-        // --- Step 1: Install AI Agent Bridge ---
+        // --- Step 1: Enable AI Agent Bridge ---
 
-        internal void InstallBridgeAsync()
+        internal void EnableBridge()
         {
             if (Step1BridgeState == StepState.Processing)
                 return;
@@ -739,7 +678,7 @@ namespace Meta.XR.Editor
 
             try
             {
-                // Use the full enable path (not a bare Enabled.SetValue) so installing from setup also
+                // Use the full enable path (not a bare Enabled.SetValue) so enabling from setup also
                 // turns on Remote Agent auto-start and starts the Remote + MCP servers — a direct SetValue
                 // bypasses OnEnabledChanged and would leave the servers stopped and auto-start off.
                 AgentBridgeSettings.EnableAndInitialize();

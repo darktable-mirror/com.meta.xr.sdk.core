@@ -26,6 +26,7 @@ using Meta.XR.Telemetry;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
+using Meta.XR.Compat;
 
 internal static partial class OVRTelemetry
 {

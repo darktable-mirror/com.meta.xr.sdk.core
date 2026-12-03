@@ -20,6 +20,7 @@
 
 
 using System;
+using System.Collections.Generic;
 using Meta.XR.Telemetry;
 using UnityEditor;
 using AgentBridgeSettings = Meta.XR.AI.AgentBridge.Settings;
@@ -29,6 +30,9 @@ namespace Meta.XR.Editor
     internal static class AIToolsSetupTelemetry
     {
         private const string PrefKeySessionId = "AIToolsSetup_TelemetrySessionId";
+
+        // skill_count carries the full total, so truncating the id list loses nothing.
+        private const int MaxSkillIdsLength = 900;
 
         internal static string SessionId { get; private set; }
 
@@ -142,6 +146,41 @@ namespace Meta.XR.Editor
                 _ => AIToolsSetupTelemetryConstants.StepStateName.Incomplete
             };
         }
+
+        /// <summary>
+        /// Joins skill ids for the SkillIds annotation, truncating on an id boundary when the
+        /// list would exceed <see cref="MaxSkillIdsLength"/>.
+        /// </summary>
+        internal static string FormatSkillIds(IEnumerable<string> skillIds)
+        {
+            if (skillIds == null)
+                return string.Empty;
+
+            const string truncationMarker = "...";
+
+            var builder = new System.Text.StringBuilder();
+            foreach (var id in skillIds)
+            {
+                if (string.IsNullOrEmpty(id))
+                    continue;
+
+                // Budget for the marker as well, so appending it cannot push the result past the cap.
+                var separator = builder.Length > 0 ? 1 : 0;
+                if (builder.Length + separator + id.Length
+                    > MaxSkillIdsLength - truncationMarker.Length - separator)
+                {
+                    if (builder.Length > 0)
+                        builder.Append(',');
+                    builder.Append(truncationMarker);
+                    break;
+                }
+
+                if (builder.Length > 0)
+                    builder.Append(',');
+                builder.Append(id);
+            }
+
+            return builder.ToString();
+        }
     }
 }
-

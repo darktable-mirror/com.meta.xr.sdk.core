@@ -93,6 +93,7 @@ namespace Meta.XR.AI.AgentBridge
         // volatile: written on the calling thread but read on the ACP receive-loop
         // background thread in HandleSessionUpdate, so we need cross-thread visibility.
         private volatile CallerIdentity? _currentCaller;
+        private volatile AgentActivityMonitor? _activity;
 
         /// <inheritdoc/>
         public override string ServiceName => "Gemini CLI";
@@ -138,6 +139,8 @@ namespace Meta.XR.AI.AgentBridge
             string? systemPrompt = null)
         {
             await _executionSemaphore.WaitAsync(cancellationToken);
+            var activity = new AgentActivityMonitor(AbortStalledClient, callerId: caller?.Id);
+            _activity = activity;
             try
             {
                 if (Interlocked.Exchange(ref _restartAcpClientOnNextPrompt, 0) == 1)
@@ -165,6 +168,7 @@ namespace Meta.XR.AI.AgentBridge
                 {
                     throw new InvalidOperationException("Failed to initialize ACP client or session");
                 }
+                _acpClient.Activity = activity;
 
                 // Build prompt content blocks
                 var promptBlocks = new List<ContentBlock>();
@@ -205,11 +209,17 @@ namespace Meta.XR.AI.AgentBridge
             }
             catch (Exception ex)
             {
-                UnityEngine.Debug.LogException(ex);
-                ConversationManager.SetError($"{ex.Message} ({ex.GetType().Name})");
+                // A stalled client is aborted, which surfaces as a disconnect; report the stall instead.
+                var error = activity.HasStalled
+                    ? new TimeoutException(AgentActivityMonitor.StallMessage(ServiceName), ex)
+                    : ex;
+                UnityEngine.Debug.LogException(error);
+                ConversationManager.SetError($"{error.Message} ({error.GetType().Name})");
             }
             finally
             {
+                _activity = null;
+                activity.Dispose();
                 // Clear so a late ACP event (e.g. a usage_update arriving after this prompt
                 // returns) isn't misattributed to this caller on the next turn.
                 _currentCaller = null;
@@ -240,6 +250,12 @@ namespace Meta.XR.AI.AgentBridge
             _acpClient = null;
             _sessionId = null;
             _isFirstPromptInSession = true;
+        }
+
+        private void AbortStalledClient()
+        {
+            Log.Warning($"{ServiceName} stalled; stopping it");
+            _acpClient?.Abort();
         }
 
         private void ScheduleAcpClientRestart()
@@ -339,6 +355,7 @@ namespace Meta.XR.AI.AgentBridge
                 GetLoginShellPath(),
                 "--experimental-acp",
                 additionalArguments);
+            _acpClient.Activity = _activity;
             _acpClient.OnSessionUpdate += HandleSessionUpdate;
 
             Log.Info("Initializing ACP connection to Gemini CLI");
@@ -367,6 +384,16 @@ namespace Meta.XR.AI.AgentBridge
         /// </summary>
         private void HandleSessionUpdate(SessionUpdateParams update)
         {
+            // Snapshot the caller on the receive thread so this event's usage and message are attributed
+            // to the prompt that produced it: once the prompt returns, the main thread clears the field,
+            // possibly before the queued handler below runs.
+            var caller = _currentCaller;
+            var activity = _activity;
+            if (activity != null)
+            {
+                AcpParser.TrackToolCalls(update, activity);
+            }
+
             MainThreadDispatcher.ExecuteOnMainThread(() =>
             {
                 // Ignore updates from stale sessions
@@ -374,10 +401,6 @@ namespace Meta.XR.AI.AgentBridge
                 {
                     return;
                 }
-
-                // Snapshot the caller once so this event's usage and message are attributed
-                // to a consistent caller even if the field changes mid-handler.
-                var caller = _currentCaller;
 
                 var conversationInfo = AcpParser.GetConversationContentFromAcp(update);
                 if (conversationInfo?.Usage != null)

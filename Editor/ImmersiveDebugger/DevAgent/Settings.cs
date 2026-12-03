@@ -29,6 +29,8 @@ using static Meta.XR.Editor.UserInterface.Styles;
 using static Meta.XR.Editor.UserInterface.Utils;
 using AgentBridgeStyles = Meta.XR.AI.AgentBridge.Styles;
 using AgentBridgeUtils = Meta.XR.AI.AgentBridge.Utils;
+using AIToolsSetupModel = Meta.XR.Editor.AIToolsSetupModel;
+using AIToolsSetupStrings = Meta.XR.Editor.AIToolsSetupStrings;
 
 namespace Meta.XR.ImmersiveDebugger.DevAgent.Editor
 {
@@ -44,10 +46,29 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent.Editor
         static Settings()
         {
             ImmersiveDebugger.Editor.Utils.ToolDescriptor.OnProjectSettingsGUI += OnGUI;
+            AIToolsSetupModel.AgentBridgeReverseChanged += SettingsService.RepaintAllSettingsWindow;
 
             // Auto-sync client settings from server on editor load to avoid
             // "Token Mismatch" and stale server address when the settings panel is first opened.
             Meta.XR.Editor.Callbacks.InitializeOnLoad.Register(SyncSettingsIfNeeded);
+        }
+
+        private static void DrawAdbReverseStatus(AIToolsSetupModel.DeviceAction adbReverse)
+        {
+            switch (adbReverse.State)
+            {
+                case AIToolsSetupModel.StepState.Processing:
+                    EditorGUILayout.HelpBox(AIToolsSetupStrings.Device.Reversing + "...", MessageType.None);
+                    break;
+                case AIToolsSetupModel.StepState.Complete:
+                    EditorGUILayout.HelpBox(adbReverse.Detail ?? AIToolsSetupStrings.Device.ReverseButton,
+                        MessageType.Info);
+                    break;
+                case AIToolsSetupModel.StepState.Error:
+                    EditorGUILayout.HelpBox(adbReverse.Error ?? AIToolsSetupStrings.Device.NoDeviceDetected,
+                        MessageType.Warning);
+                    break;
+            }
         }
 
         private static void SyncSettingsIfNeeded()
@@ -268,12 +289,18 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent.Editor
                         "If you are running in XR Simulator or Play Mode locally, 127.0.0.1 is used by the same first attempt.",
                         MessageType.Info);
 
-                    if (GUILayout.Button(new GUIContent("Configure ADB reverse",
-                        "Run adb reverse for the Remote Agent Server port on connected authorized devices, so an " +
-                        "on-device build reaches this editor at 127.0.0.1. This also runs automatically when the server starts.")))
+                    var adbReverse = AIToolsSetupModel.AgentBridgeReverse;
+                    using (new EditorGUI.DisabledScope(adbReverse.State == AIToolsSetupModel.StepState.Processing))
                     {
-                        RemoteAgentServer.TryConfigureAdbReverse(RemoteAgentSettings.Port.Value);
+                        if (GUILayout.Button(new GUIContent(AIToolsSetupStrings.Device.ReverseButton,
+                            "Run adb reverse for the Remote Agent Server port on connected authorized devices, so an " +
+                            "on-device build reaches this editor at 127.0.0.1. This also runs automatically when the server starts.")))
+                        {
+                            _ = AIToolsSetupModel.RunAgentBridgeReverseAsync();
+                        }
                     }
+
+                    DrawAdbReverseStatus(adbReverse);
 
                     ServerPort.Draw(origin);
 
@@ -303,7 +330,8 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent.Editor
                 {
                     EditorGUILayout.LabelField(
                         "Voice input uses on-device System speech recognition by default (Quest 3/3S). " +
-                        "You can also tap the keyboard button in the panel to type.",
+                        "It is not supported over PC Link or in Play Mode: run the build on-device, or enable " +
+                        "'Use Voice SDK for input' instead. You can also tap the keyboard button in the panel to type.",
                         EditorStyles.wordWrappedMiniLabel);
 
                     // Push-to-talk settings apply to whichever voice backend is active.

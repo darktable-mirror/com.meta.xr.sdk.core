@@ -700,7 +700,8 @@ namespace Meta.XR.RuntimeOptimizer.Editor.PerformanceInsight
 
             if (displayTimingInfo)
             {
-                insights.Add(string.Format("main thread time: {0:0.00} {1}", mainThreadFrameTime, " ms"));
+                insights.Add(string.Format(
+                    "main thread frame interval: {0:0.00} {1}", mainThreadFrameTime, " ms"));
                 if (hasGpuData && appGpuRenderTime > 0.0f)
                 {
                     insights.Add(string.Format("gpu time: {0:0.00} {1}", appGpuRenderTime, " ms"));

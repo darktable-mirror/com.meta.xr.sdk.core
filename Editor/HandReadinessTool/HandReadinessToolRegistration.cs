@@ -40,7 +40,7 @@ namespace Meta.HandReadinessTool.Editor
         // user-facing menu entry via DisplayName instead.
         private const string ToolName = "Hands readiness";
         private const string DisplayLabel = "Device Readiness Check";
-        private const string MenuDescription = "Get your project ready for the next generation of Meta XR device requirements";
+        private const string DefaultMenuDescription = "Get your project ready for Meta VR Glasses";
 
         internal static readonly TextureContent StatusIcon = TextureContent.CreateContent(
             "icon_hand_tracking.png",
@@ -51,7 +51,7 @@ namespace Meta.HandReadinessTool.Editor
         {
             Name = ToolName,
             DisplayName = DisplayLabel,
-            MenuDescription = MenuDescription,
+            MenuDescription = DefaultMenuDescription,
             Icon = StatusIcon,
             Order = 5,
             AddToStatusMenu = true,
@@ -65,6 +65,17 @@ namespace Meta.HandReadinessTool.Editor
 
         static HandReadinessToolRegistration()
         {
+            UpdateMenuDescription();
+            HandReadinessScreenContentProvider.OnContentChanged += UpdateMenuDescription;
+        }
+
+        // The screen copy arrives after this descriptor is built, so the menu row picks
+        // up the remote description when it loads.
+        private static void UpdateMenuDescription()
+        {
+            ToolDescriptor.MenuDescription = HandReadinessScreenContentProvider.Get(
+                "statusMenu.description", DefaultMenuDescription);
+            ToolRegistry.NotifyStatusChanged(ToolDescriptor);
         }
     }
 }

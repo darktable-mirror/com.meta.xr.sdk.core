@@ -168,7 +168,7 @@ public class OVRProjectConfigEditor : Editor
                 OVREditorUtil.SetupEnumField(projectConfig, new GUIContent("Hand Tracking Frequency",
                         "Note that a higher tracking frequency will reserve some performance headroom from the application's budget."),
                     ref projectConfig.handTrackingFrequency, ref hasModified,
-                    "https://developers.meta.com/horizon/documentation/unity/fast-motion-mode");
+                    "https://developers.meta.com/vr/documentation/unity/fast-motion-mode");
 
                 // Enable Render Model Support
                 bool renderModelSupportAvailable = OVRPluginInfo.IsOVRPluginOpenXRActivated();
@@ -196,7 +196,7 @@ public class OVRProjectConfigEditor : Editor
                 // System Keyboard Support
                 OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Requires System Keyboard",
                         "If checked, the Oculus System keyboard will be enabled for Unity input fields and any calls to open/close the Unity TouchScreenKeyboard."),
-                    ref projectConfig.requiresSystemKeyboard, ref hasModified, "https://developers.meta.com/horizon/documentation/unity/unity-keyboard-overlay");
+                    ref projectConfig.requiresSystemKeyboard, ref hasModified, "https://developers.meta.com/vr/documentation/unity/unity-keyboard-overlay");
 
                 // Tracked Keyboard Support
                 bool trackedKeyboardSupportAvailable = OVRPluginInfo.IsOVRPluginOpenXRActivated();
@@ -209,7 +209,7 @@ public class OVRProjectConfigEditor : Editor
 
                     OVREditorUtil.SetupEnumField(projectConfig, new GUIContent("Tracked Keyboard Support",
                             "Show user's physical keyboard in correct position in VR."),
-                        ref projectConfig.trackedKeyboardSupport, ref hasModified, "https://developers.meta.com/horizon/documentation/unity/tk-overview");
+                        ref projectConfig.trackedKeyboardSupport, ref hasModified, "https://developers.meta.com/vr/documentation/unity/tk-overview");
                 }
 
                 // Anchor Support - linked to Shared Spatial Anchors and Scene
@@ -322,7 +322,7 @@ public class OVRProjectConfigEditor : Editor
                 OVREditorUtil.SetupTexture2DField(projectConfig, new GUIContent("System Splash Screen",
                         "If set, the Splash Screen will be presented by the Operating System as a high quality composition layer at launch time."),
                     ref projectConfig.systemSplashScreen, ref splashScreenTextureModified,
-                    "https://developers.meta.com/horizon/documentation/unity/unity-splash-screen/");
+                    "https://developers.meta.com/vr/documentation/unity/unity-splash-screen/");
 
                 if (splashScreenTextureModified)
                 {
@@ -399,7 +399,7 @@ public class OVRProjectConfigEditor : Editor
                 // Processor favor (cpu/gpu level trading)
                 OVREditorUtil.SetupEnumField(projectConfig, new GUIContent("Processor Favor",
                         "Quest 3 family only. If selected, will increase the frequency of one processor at the expense of decreasing the frequency of the other."),
-                    ref projectConfig._processorFavor, ref hasModified, "https://developers.meta.com/horizon/documentation/unity/po-quest-boost/#trading-between-cpu-and-gpu-levels-meta-quest-3-only");
+                    ref projectConfig._processorFavor, ref hasModified, "https://developers.meta.com/vr/documentation/unity/po-quest-boost/#trading-between-cpu-and-gpu-levels-meta-quest-3-only");
 
                 break;
 
@@ -416,7 +416,7 @@ public class OVRProjectConfigEditor : Editor
                     OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Skip Unneeded Shaders",
                         "If checked, prevent building shaders (BiRP only) that are not used by default to reduce time spent when building."),
                         ref projectConfig.skipUnneededShaders, ref hasModified,
-                        "https://developers.meta.com/horizon/documentation/unity/unity-strip-shaders/");
+                        "https://developers.meta.com/vr/documentation/unity/unity-strip-shaders/");
                 }
 
                 OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("IL2CPP Link Time Optimization",

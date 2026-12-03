@@ -1,6 +1,6 @@
 ---
 name: hz-meta-xr-operator-interaction-grab
-description: "How to grab and manipulate Meta XR Interaction SDK grabbable interactables in Unity using Meta XR Operator. Covers identifying grabbable types (close-range HandGrab/GrabInteractable, distance grab, hinged interactables like lids/doors/drawers), performing the grab via aim pose, choosing controller motions that move the target as intended, and identifying which of the three movement providers (relative-to-hand, manipulate-in-place, pull-to-hand) an interactable uses."
+description: "Grabs and manipulates Interaction SDK grabbables in Unity with Meta XR Operator on Meta VR and Horizon OS: hand grab, distance grab, and hinged lids, doors, and drawers. Use when a test must pick up, move, open, or pull an interactable."
 allowed-tools:
   - Bash(metavr:*)
   - Bash(hzdb:*)
@@ -81,3 +81,4 @@ For orientation: pull-to-hand and relative-to-hand rotate with the controller (r
 6. **Manipulate-in-place rotates target on grab** — non-identity grab orientation snaps the target to that orientation. Use identity to preserve original rotation.
 7. **Translation-only provider test** — ambiguous between relative-to-hand and manipulate-in-place. Always do the rotation-only test.
 8. **Duplicate-named root objects** — `unity_get_world_pose("Name")` returns only the first sibling. Use screenshots or instance-ID enumeration for the others.
+9. **Debugging blind on hardware** — when a grab silently fails on a headset, check `metavr log` right after the attempt; it often shows the app-side reason (missing interactor, disabled profile) that the layer can't see.

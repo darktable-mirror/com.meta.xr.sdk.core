@@ -44,7 +44,7 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
 
         // Re-export status enums for backward compatibility
         internal enum ConnectionStatus { Disconnected, Connected }
-        internal enum VoiceStatus { Waiting, Listening, Processing, Error }
+        internal enum VoiceStatus { Waiting, Listening, Processing, Error, Preparing }
 
         internal static event Action OnLLMDialogPanelReady;
 
@@ -544,7 +544,7 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
                 "or tap the <b>keyboard</b> button to type.";
             label.Text.alignment = TextAnchor.MiddleCenter;
             label.Text.color = new Color(1f, 1f, 1f, 0.25f);
-            label.Text.fontSize = 18;
+            label.Text.fontSize = 22;
             label.Text.horizontalOverflow = HorizontalWrapMode.Wrap;
             label.Text.verticalOverflow = VerticalWrapMode.Overflow;
             label.Text.supportRichText = true;

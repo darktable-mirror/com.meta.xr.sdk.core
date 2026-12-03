@@ -153,6 +153,22 @@ namespace Meta.XR.AI.AgentBridge
         }
 
         /// <summary>
+        /// The executable and arguments <paramref name="psi"/> runs, without the cmd.exe wrapper that
+        /// <see cref="ConfigureExecutable"/> adds, for launchers that run batch shims themselves.
+        /// </summary>
+        internal static (string FileName, List<string> Arguments) UnwrapExecutable(ProcessStartInfo psi)
+        {
+            var arguments = new List<string>(psi.ArgumentList);
+            if (arguments.Count >= 2
+                && string.Equals(psi.FileName, "cmd.exe", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(arguments[0], "/c", StringComparison.OrdinalIgnoreCase))
+            {
+                return (arguments[1], arguments.GetRange(2, arguments.Count - 2));
+            }
+            return (psi.FileName, arguments);
+        }
+
+        /// <summary>
         /// Resolve a CLI executable, checking the configured path first, then the login shell,
         /// then falling back to the bare name. Caches the resolved path per instance.
         /// </summary>

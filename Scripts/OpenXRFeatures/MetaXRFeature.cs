@@ -82,7 +82,6 @@ namespace Meta.XR
             "XR_FB_scene_capture",
             "XR_FB_face_tracking",
             "XR_FB_face_tracking2",
-            "XR_FB_eye_tracking",
             "XR_FB_eye_tracking_social",
             "XR_FB_body_tracking",
             "XR_META_body_tracking_full_body",
@@ -546,7 +545,14 @@ namespace Meta.XR
 #if UNITY_EDITOR && UNITY_OPENXR_BOOT_CONFIG
     internal class MetaXRBootConfig : OpenXRFeatureBuildHooks
     {
-        public override int callbackOrder => 1;
+        // Must run after every other OpenXRFeatureBuildHooks: boot config entries are last-writer-wins,
+        // and Unity's SpaceWarpFeatureBuildHooks (callbackOrder 2) also writes "xr-meta-enabled", setting
+        // it from its own feature state. On Unity 6000.0.x that feature carries no [OpenXRFeature]
+        // attribute, so it is pruned from the feature list, GetFeature<SpaceWarpFeature>() returns null,
+        // and it would otherwise clobber our "true" with "false".
+        // The value is deliberately far above the highest hook we ship alongside (XR Hands'
+        // ModifyAndroidManifest is at 10); MetaXRBootConfigRegressionTests enforces that we stay last.
+        public override int callbackOrder => 100;
         public override Type featureType => typeof(MetaXRFeature);
 
         protected override void OnPostGenerateGradleAndroidProjectExt(string path) {}

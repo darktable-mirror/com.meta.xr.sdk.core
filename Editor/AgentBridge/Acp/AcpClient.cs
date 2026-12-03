@@ -91,6 +91,15 @@ namespace Meta.XR.AI.AgentBridge.Acp
         /// </summary>
         public event Action<SessionUpdateParams>? OnSessionUpdate;
 
+        private volatile AgentActivityMonitor? _activity;
+
+        /// <summary>Records every line the agent writes, so a stall watchdog sees activity off the main thread.</summary>
+        internal AgentActivityMonitor? Activity
+        {
+            get => _activity;
+            set => _activity = value;
+        }
+
         /// <summary>
         /// Whether the underlying process is running.
         /// </summary>
@@ -368,6 +377,8 @@ namespace Meta.XR.AI.AgentBridge.Acp
                         break;
                     }
 
+                    _activity?.RecordActivity();
+
                     if (string.IsNullOrWhiteSpace(line))
                     {
                         continue;
@@ -434,6 +445,7 @@ namespace Meta.XR.AI.AgentBridge.Acp
                     }
 
                     if (line == null) break;
+                    _activity?.RecordActivity();
                     if (!string.IsNullOrWhiteSpace(line))
                     {
                         lock (_stderrLock)
@@ -612,39 +624,46 @@ namespace Meta.XR.AI.AgentBridge.Acp
                 diagnosticInfo += $"\nStderr: {stderr}";
             }
 
-            foreach (var kvp in _pendingRequests.ToArray())
+            FailPendingRequests(diagnosticInfo);
+        }
+
+        private void FailPendingRequests(string diagnosticInfo)
+        {
+            foreach (var id in _pendingRequests.Keys)
             {
-                _pendingRequests.TryRemove(kvp.Key, out _);
-                kvp.Value.TrySetException(new AcpException(-1, diagnosticInfo));
+                if (_pendingRequests.TryRemove(id, out var tcs))
+                {
+                    tcs.TrySetException(new AcpException(-1, diagnosticInfo));
+                }
             }
         }
 
         internal void Abort()
         {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
-
             _stopping = true;
 
-            // Do not take _processLock: abort must unblock a writer that is stuck while holding it.
-            var process = Volatile.Read(ref _process);
-            if (process == null || Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
-
+            // Do not take _processLock, or bail out once disposal has started: abort must unblock a writer
+            // that is stuck while holding the lock, and Dispose may be waiting for it too.
             try
             {
-                if (!process.HasExited)
+                var process = Volatile.Read(ref _process);
+                if (process != null && !process.HasExited)
                 {
                     CommandLineArguments.KillProcessTree(process);
                 }
             }
             catch (Exception ex)
             {
-                LogWarning($"ACP: Error aborting process: {ex.Message}");
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    LogWarning($"ACP: Error aborting process: {ex.Message}");
+                }
+            }
+            finally
+            {
+                // The receive loop only sees EOF once every copy of the agent's stdout is closed, and a
+                // process outside the killed tree can still hold one.
+                FailPendingRequests("ACP process aborted");
             }
         }
 

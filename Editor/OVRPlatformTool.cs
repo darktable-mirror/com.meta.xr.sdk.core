@@ -429,7 +429,7 @@ namespace Assets.Oculus.VR.Editor
             // Run OVR Lint Option
             EditorGUIUtility.labelWidth = DEFAULT_LABEL_WIDTH;
             GUIContent RunProjectSetupToolLabel = new GUIContent("Run Project Setup Tool (Recommended) [?]: ",
-                "Run project setup tool to ensure project is optimized for performance and meets Oculus packaging requirement for publishing.");
+                "Run the Project Setup Tool to ensure project is optimized for performance and meets Oculus packaging requirement for publishing.");
             OVRPlatformToolSettings.RunProjectSetupTool = MakeToggleBox(RunProjectSetupToolLabel, OVRPlatformToolSettings.RunProjectSetupTool);
 
             // Add an Upload button

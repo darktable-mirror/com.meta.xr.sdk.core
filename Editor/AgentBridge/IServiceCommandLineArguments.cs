@@ -60,7 +60,10 @@ namespace Meta.XR.AI.AgentBridge
     internal static class CommandLineArguments
     {
         internal const string ValidationPrompt = "Reply with exactly OK without using tools.";
-        internal const int ValidationTimeoutSeconds = 30;
+        // A smoke test is a real model round trip; the Claude Code CLI alone takes ~20 s to start on Windows.
+        internal const int ValidationTimeoutSeconds = 120;
+        // Local, no model call, but it still pays the same CLI startup cost.
+        internal const int HelpTimeoutSeconds = 60;
         internal const int ValidationQueueTimeoutMilliseconds = 5000;
         private const string ValidationInProgressMessage = "Command-line argument validation is already in progress";
         private static readonly ConcurrentDictionary<string, CachedValidationResult> ValidationResults = new();
@@ -160,6 +163,146 @@ namespace Meta.XR.AI.AgentBridge
         internal static void InvalidateValidationResult(string serviceId)
         {
             ValidationResults.TryRemove(serviceId, out _);
+        }
+
+        /// <summary>
+        /// Reads which options a commander-style CLI <c>--help</c> lists, and whether each takes a
+        /// value: <c>&lt;v&gt;</c> required, <c>[v]</c> optional, a trailing <c>...</c> repeatable.
+        /// </summary>
+        internal static Dictionary<string, OptionArity> ParseHelpOptions(string helpText)
+        {
+            var options = new Dictionary<string, OptionArity>(StringComparer.Ordinal);
+            foreach (var rawLine in helpText.Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r');
+                // Option definitions are indented exactly two spaces; wrapped descriptions are deeper.
+                if (line.Length < 3 || line[0] != ' ' || line[1] != ' ' || line[2] != '-')
+                {
+                    continue;
+                }
+
+                var definition = line.Trim();
+                var split = definition.IndexOf("  ", StringComparison.Ordinal);
+                if (split > 0)
+                {
+                    definition = definition.Substring(0, split);
+                }
+
+                var arity = OptionArity.None;
+                var valueStart = definition.IndexOfAny(new[] { '<', '[' });
+                if (valueStart >= 0)
+                {
+                    var value = definition.Substring(valueStart);
+                    arity = value.Contains("...")
+                        ? OptionArity.Repeatable
+                        : value[0] == '<' ? OptionArity.Required : OptionArity.Optional;
+                    definition = definition.Substring(0, valueStart);
+                }
+
+                foreach (var name in definition.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (name.StartsWith("-", StringComparison.Ordinal))
+                    {
+                        options[name] = arity;
+                    }
+                }
+            }
+
+            return options;
+        }
+
+        /// <summary>
+        /// Returns the first argument that is neither an option nor an option's value, or null. CLIs
+        /// with a positional <c>[prompt]</c> silently treat such a word as (part of) the prompt.
+        /// Unknown options are left to the CLI, which rejects them itself.
+        /// </summary>
+        internal static string? FindStrayPositionalArgument(
+            IReadOnlyList<string> arguments,
+            IReadOnlyDictionary<string, OptionArity> options)
+        {
+            for (var index = 0; index < arguments.Count; index++)
+            {
+                var argument = arguments[index];
+                if (argument == "--")
+                {
+                    return index + 1 < arguments.Count ? arguments[index + 1] : null;
+                }
+
+                if (!argument.StartsWith("-", StringComparison.Ordinal) || argument == "-")
+                {
+                    return argument;
+                }
+
+                if (argument.Contains("="))
+                {
+                    continue;
+                }
+
+                // An unlisted option may take a value; give it the benefit of the doubt.
+                var arity = options.TryGetValue(argument, out var known) ? known : OptionArity.Optional;
+                switch (arity)
+                {
+                    case OptionArity.Required:
+                        index++;
+                        break;
+                    case OptionArity.Optional:
+                        if (index + 1 < arguments.Count && !arguments[index + 1].StartsWith("-", StringComparison.Ordinal))
+                        {
+                            index++;
+                        }
+                        break;
+                    case OptionArity.Repeatable:
+                        while (index + 1 < arguments.Count && !arguments[index + 1].StartsWith("-", StringComparison.Ordinal))
+                        {
+                            index++;
+                        }
+                        break;
+                }
+            }
+
+            return null;
+        }
+
+        internal enum OptionArity
+        {
+            None,
+            Optional,
+            Required,
+            Repeatable
+        }
+
+        /// <summary>Runs a quick, non-interactive command (e.g. <c>--help</c>) and returns its stdout, or null.</summary>
+        internal static async Task<string?> ReadOutputAsync(ProcessStartInfo processStartInfo, int timeoutMilliseconds)
+        {
+            try
+            {
+                processStartInfo.UseShellExecute = false;
+                processStartInfo.RedirectStandardOutput = true;
+                processStartInfo.RedirectStandardError = true;
+                processStartInfo.CreateNoWindow = true;
+                processStartInfo.StandardOutputEncoding = Encoding.UTF8;
+                using var process = new Process { StartInfo = processStartInfo };
+                var stopwatch = Stopwatch.StartNew();
+                process.Start();
+                var outputTask = Task.Run(() => process.StandardOutput.ReadToEnd());
+                _ = Task.Run(() => process.StandardError.ReadToEnd());
+                if (!await Task.Run(() => process.WaitForExit(timeoutMilliseconds)))
+                {
+                    KillProcessTree(process);
+                    return null;
+                }
+
+                // A grandchild that inherited stdout can hold the pipe open after the process exits, so the
+                // drain stays bounded by what is left of the timeout.
+                var drainMilliseconds = Math.Max(1000, timeoutMilliseconds - (int)stopwatch.ElapsedMilliseconds);
+                return await Task.WhenAny(outputTask, Task.Delay(drainMilliseconds)) == outputTask
+                    ? outputTask.Result
+                    : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         internal static void ClearValidationResultsForTesting()
@@ -478,6 +621,65 @@ namespace Meta.XR.AI.AgentBridge
             try { process.WaitForExit(2000); } catch { }
         }
 
+        /// <summary>Kill a process and its descendants when only the pid is known (e.g. after a domain reload).</summary>
+        internal static void KillProcessTree(int processId)
+        {
+            try
+            {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    RunProcess("taskkill", "/PID", processId.ToString(), "/T", "/F");
+                    return;
+                }
+
+                KillUnixDescendants(processId, new HashSet<int>());
+                using var process = Process.GetProcessById(processId);
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                }
+            }
+            catch (ArgumentException)
+            {
+                // Already exited.
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"Process tree termination failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>Kill every process in a Unix process group.</summary>
+        internal static void KillProcessGroup(int processGroupId)
+        {
+            // `kill -- -0` would signal the editor's own group, and `-1` every process it may signal.
+            if (processGroupId <= 1) return;
+
+            try
+            {
+                using var process = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = "kill",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        // An empty group is reported as an error; there's nothing to do about it.
+                        RedirectStandardError = true
+                    }
+                };
+                process.StartInfo.ArgumentList.Add("-9");
+                process.StartInfo.ArgumentList.Add("--");
+                process.StartInfo.ArgumentList.Add("-" + processGroupId);
+                process.Start();
+                process.WaitForExit(2000);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"Process group termination failed: {ex.Message}");
+            }
+        }
+
         private static void KillProcessTreeWithPlatformFallback(Process process)
         {
             try
@@ -578,6 +780,7 @@ namespace Meta.XR.AI.AgentBridge
         private static IReadOnlyList<int> GetLinuxChildProcessIds(int parentProcessId)
         {
             var childProcessIds = new HashSet<int>();
+            var sawChildrenFile = false;
             var taskDirectory = $"/proc/{parentProcessId}/task";
             string[] threadDirectories;
             try
@@ -603,6 +806,7 @@ namespace Meta.XR.AI.AgentBridge
                     {
                         continue;
                     }
+                    sawChildrenFile = true;
                     children = File.ReadAllText(childrenPath);
                 }
                 catch (IOException) { continue; }
@@ -619,7 +823,45 @@ namespace Meta.XR.AI.AgentBridge
                 }
             }
 
+            // Kernels built without CONFIG_PROC_CHILDREN have no children files; match parent pids instead.
+            if (!sawChildrenFile)
+            {
+                childProcessIds.UnionWith(FindLinuxProcessesWithParent(parentProcessId));
+            }
+
             return new List<int>(childProcessIds);
+        }
+
+        private static IEnumerable<int> FindLinuxProcessesWithParent(int parentProcessId)
+        {
+            var processIds = new List<int>();
+            foreach (var directory in Directory.GetDirectories("/proc"))
+            {
+                if (!int.TryParse(Path.GetFileName(directory), out var processId))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    // The fields after the parenthesized command name start with the state, then the parent pid.
+                    var stat = File.ReadAllText(Path.Combine(directory, "stat"));
+                    var commandEnd = stat.LastIndexOf(')');
+                    if (commandEnd < 0 || commandEnd + 2 >= stat.Length)
+                    {
+                        continue;
+                    }
+                    var fields = stat.Substring(commandEnd + 2).Split(' ');
+                    if (fields.Length > 1 && int.TryParse(fields[1], out var parent) && parent == parentProcessId)
+                    {
+                        processIds.Add(processId);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            return processIds;
         }
 
         private static void RunProcess(string executable, params string[] arguments)

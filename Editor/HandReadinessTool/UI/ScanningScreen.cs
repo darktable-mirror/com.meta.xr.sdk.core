@@ -301,6 +301,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                 activityLabel.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
                 activityLabel.style.marginTop = RLDSConstants.Spacing.Size3XS;
                 activityLabel.style.opacity = 0.6f;
+                activityLabel.style.whiteSpace = WhiteSpace.Normal;
                 container.Add(activityLabel);
             }
 

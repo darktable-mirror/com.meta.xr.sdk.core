@@ -39,11 +39,12 @@ namespace Meta.XR.AI.AgentBridge
     /// Uses a one-shot process-per-prompt model with streaming JSON output.
     /// </summary>
     [RegisterAIService(ServiceId, "OpenAI Codex", Priority = 30, ExecutableName = "codex", SkillsSubPath = ".codex/skills")]
-    public class CodexService : AIServiceBase, IServiceSettingsUI, IServiceValidation, IAIServiceSessionResume, IServiceCommandLineArguments, IServiceCommandLineArgumentsValidation
+    public class CodexService : AIServiceBase, IServiceSettingsUI, IServiceValidation, IAIServiceSessionResume, IServiceCommandLineArguments, IServiceCommandLineArgumentsValidation, IDetachedRunService
     {
         public const string ServiceId = "codex";
 
         private const int ValidationTimeoutSeconds = 10;
+        private const string LastMessageFileName = "last-message.txt";
 
         public static class CodexSettings
         {
@@ -76,9 +77,7 @@ namespace Meta.XR.AI.AgentBridge
         }
 
         private readonly SemaphoreSlim _executionSemaphore = new(1, 1);
-        private Process? _currentProcess;
-        private readonly object _processLock = new();
-        private bool _cancellationRequested;
+        private readonly DetachedRunSlot _runs = new();
         private bool _disposed;
         private ValidationResult _currentValidationResult = ValidationResult.Unknown();
         private readonly SemaphoreSlim _validationSemaphore = new(1, 1);
@@ -140,6 +139,35 @@ namespace Meta.XR.AI.AgentBridge
             }
         }
 
+        /// <inheritdoc />
+        DetachedRunRecord? IDetachedRunService.DetachForReload() => _runs.Detach();
+
+        /// <inheritdoc />
+        async Task IDetachedRunService.ResumeAsync(DetachedRunRecord record)
+        {
+            _runs.BeginResume(record);
+            await _executionSemaphore.WaitAsync();
+            try
+            {
+                Log.Info($"Resuming Codex output after a script reload (caller: {record.CallerId})");
+                ConversationManager.IsActive = true;
+                ConversationManager.ClearError();
+                await FollowRunAsync(DetachedCliRun.Reattach(record), record.Caller);
+                ConversationManager.ClearError();
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogException(ex);
+                ConversationManager.SetError($"{ex.Message} ({ex.GetType().Name})");
+            }
+            finally
+            {
+                _runs.EndResume(record);
+                ConversationManager.IsActive = false;
+                _executionSemaphore.Release();
+            }
+        }
+
         private async Task ExecuteCodexAsync(string userInput, string? systemPrompt, CallerIdentity? caller)
         {
             var executable = ResolveExecutable(CodexSettings.ExecutablePath.Value, "codex");
@@ -149,116 +177,251 @@ namespace Meta.XR.AI.AgentBridge
             var prompt = string.IsNullOrEmpty(systemPrompt) ? userInput : $"{systemPrompt}\n\n{userInput}";
 
             // `codex exec` writes only the final assistant message to this file, which avoids parsing the
-            // human-oriented transcript on stdout. Created inside the try so the finally always deletes it
-            // (and clears _currentProcess) even if construction below throws.
-            string? lastMessagePath = null;
-            Process? process = null;
+            // human-oriented transcript on stdout. It lives in the run folder, which is deleted with the run.
+            var runDirectory = DetachedCliRun.CreateRunDirectory();
+            ProcessStartInfo processStartInfo;
             try
             {
-                lastMessagePath = Path.GetTempFileName();
+                processStartInfo = CreateExecProcessStartInfo(
+                    executable,
+                    Path.Combine(runDirectory, LastMessageFileName),
+                    AdditionalCommandLineArguments);
+            }
+            catch
+            {
+                DetachedCliRun.DeleteRunDirectory(runDirectory);
+                throw;
+            }
 
-                var processStartInfo = new ProcessStartInfo
+            var run = DetachedCliRun.Start(processStartInfo, runDirectory, prompt, ServiceId, caller?.Id);
+            await FollowRunAsync(run, caller);
+        }
+
+        /// <summary>
+        /// Follow a Codex run to the end, then add its final answer to the conversation.
+        /// </summary>
+        private async Task FollowRunAsync(DetachedCliRun run, CallerIdentity? caller)
+        {
+            // The last error Codex reported explains a failed or silent run better than a generic message.
+            string? lastError = null;
+            var turnFailed = false;
+            void TrackError(string line)
+            {
+                var error = ReadCodexError(line, out var failed);
+                if (error != null)
                 {
-                    UseShellExecute = false,
-                    // Redirect stdin only so we can close it immediately: `codex exec` reads stdin whenever it's
-                    // an open pipe and blocks on EOF, so we hand it an empty, already-closed stdin and let the
-                    // prompt argument drive the run.
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
-                };
-
-                ConfigureExecutable(processStartInfo, executable);
-                ApplyLoginShellPath(processStartInfo);
-
-                AddExecArguments(processStartInfo, lastMessagePath);
-                CommandLineArguments.AppendTo(processStartInfo, AdditionalCommandLineArguments);
-                // End-of-options separator: the prompt can begin with "---" (the skill's YAML
-                // front-matter), which codex's arg parser would otherwise reject as a flag.
-                processStartInfo.ArgumentList.Add("--");
-                processStartInfo.ArgumentList.Add(prompt);
-
-                _cancellationRequested = false;
-
-                process = new Process { StartInfo = processStartInfo };
-                lock (_processLock) { _currentProcess = process; }
-
-                var stdoutBuilder = new StringBuilder();
-                var stderrBuilder = new StringBuilder();
-
-                process.ErrorDataReceived += (_, e) => { if (e.Data != null) stderrBuilder.AppendLine(e.Data); };
-
-                process.Start();
-                // Close stdin right away (EOF) so codex uses the prompt arg instead of waiting on input.
-                try { process.StandardInput.Close(); } catch { }
-                process.BeginErrorReadLine();
-
-                // Drain stdout so a full pipe buffer can't deadlock the process; kept only as a fallback.
-                var readTask = Task.Run(() =>
+                    lastError = error;
+                    turnFailed |= failed;
+                }
+                // Codex went on after an error it recovered from, such as a reconnect.
+                else if (!turnFailed && !string.IsNullOrWhiteSpace(line))
                 {
-                    try
+                    lastError = null;
+                }
+            }
+            // Output read before a script reload isn't delivered again.
+            if (run.Record.StdoutOffset > 0)
+            {
+                foreach (var line in run.ReadAllStdout().Split('\n')) TrackError(line);
+            }
+
+            try
+            {
+                var exitCode = await _runs.FollowAsync(
+                    run,
+                    ServiceName,
+                    caller?.Id,
+                    (line, monitor) =>
                     {
-                        string? line;
-                        while ((line = process.StandardOutput.ReadLine()) != null)
-                        {
-                            if (_cancellationRequested) break;
-                            stdoutBuilder.AppendLine(line);
-                            ExtractCodexUsage(line, caller);
-                            EmitCodexProgress(line, caller);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning($"Error reading Codex output: {ex.Message}");
-                    }
-                });
+                        // Before the monitor can stop the run on a failed turn.
+                        TrackError(line);
+                        TrackToolCalls(line, monitor);
+                        ExtractCodexUsage(line, caller);
+                        EmitCodexProgress(line, caller);
+                    },
+                    null);
+                Log.Info($"Codex exited with code: {exitCode?.ToString() ?? "unknown"}");
 
-                var timeout = TimeSpan.FromMinutes(10);
-                var completed = await Task.Run(() => process.WaitForExit((int)timeout.TotalMilliseconds));
+                if (run.Record.CancelRequested) return;
 
-                if (!completed)
+                // A failed turn can leave an earlier progress message in the final-message file.
+                if (turnFailed)
                 {
-                    try { process.Kill(); } catch { }
-                    throw new TimeoutException("Codex CLI timed out after 10 minutes");
+                    throw new Exception(CodexErrorMessage(lastError!));
                 }
 
-                await Task.WhenAny(readTask, Task.Delay(1000));
-
-                if (_cancellationRequested) return;
-
-                // Prefer the clean final-message file; fall back to raw stdout.
+                // Prefer the clean final-message file; fall back to the JSONL transcript.
                 var answer = "";
+                var lastMessagePath = Path.Combine(run.RunDirectory, LastMessageFileName);
                 try { if (File.Exists(lastMessagePath)) answer = File.ReadAllText(lastMessagePath).Trim(); } catch { }
-                // With --json, stdout is JSONL — extract the agent message from it rather
-                // than surfacing raw JSONL if the --output-last-message file is empty.
-                if (string.IsNullOrEmpty(answer)) answer = ExtractCodexAnswerFromJson(stdoutBuilder.ToString());
+                if (string.IsNullOrEmpty(answer)) answer = ExtractCodexAnswerFromJson(run.ReadAllStdout());
 
                 if (!string.IsNullOrEmpty(answer))
                 {
                     await AddAssistantMessageOnMainThreadAsync(answer, caller);
                 }
-                else if (process.ExitCode != 0)
+                else if (lastError != null)
                 {
-                    var stderr = stderrBuilder.ToString().Trim();
-                    throw new Exception($"Codex exited with code {process.ExitCode}: {stderr}");
+                    throw new Exception(CodexErrorMessage(lastError));
+                }
+                else if (exitCode == null)
+                {
+                    throw new Exception(run.WithStderrDetail("Codex stopped before it finished responding"));
+                }
+                else if (exitCode != 0)
+                {
+                    throw new Exception($"Codex exited with code {exitCode}: {run.ReadStderrTail()}");
                 }
                 else
                 {
-                    Log.Warning($"Codex produced no output (exit 0). stderr: {stderrBuilder.ToString().Trim()}");
+                    Log.Warning($"Codex produced no output (exit 0). stderr: {run.ReadStderrTail()}");
                     await AddAssistantMessageOnMainThreadAsync("(Codex returned no output.)", caller);
                 }
             }
+            catch (Exception ex) when (run.Record.CancelRequested)
+            {
+                Log.Info($"Codex run cancelled: {ex.Message}");
+            }
+            catch (TimeoutException ex) when (lastError != null)
+            {
+                throw new TimeoutException(CodexErrorMessage(lastError), ex);
+            }
             finally
             {
-                // Clear the current-process handle on every exit path (including the timeout throw above),
-                // not just the happy path, so a dangling reference can't linger after the run ends.
-                lock (_processLock) { _currentProcess = null; }
-                process?.Dispose();
-                try { if (lastMessagePath != null && File.Exists(lastMessagePath)) File.Delete(lastMessagePath); } catch { }
+                run.Dispose();
             }
+        }
+
+        /// <summary>
+        /// Report open tool calls and the end of the turn from `codex exec --json` events to the activity monitor.
+        /// </summary>
+        internal static void TrackToolCalls(string line, AgentActivityMonitor monitor)
+        {
+            if (line.IndexOf("\"item.", StringComparison.Ordinal) < 0 && line.IndexOf("\"turn.", StringComparison.Ordinal) < 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var json = JsonObject.Parse(line);
+                var type = json["type"]?.ToString();
+                if (type == "turn.completed" || type == "turn.failed")
+                {
+                    monitor.TurnEnded(failed: type == "turn.failed");
+                    return;
+                }
+
+                if (type != "item.started" && type != "item.completed")
+                {
+                    return;
+                }
+
+                var item = json["item"] as JsonObject;
+                var itemType = item?["type"]?.ToString();
+                // Items that do work outside the model; reasoning and messages stream their own events.
+                if (itemType != "command_execution" && itemType != "mcp_tool_call" && itemType != "web_search")
+                {
+                    return;
+                }
+
+                var id = item?["id"]?.ToString() ?? string.Empty;
+                if (type == "item.started")
+                {
+                    monitor.ToolStarted(id);
+                }
+                else
+                {
+                    monitor.ToolFinished(id);
+                }
+            }
+            catch (Exception)
+            {
+                // Not a JSON event line.
+            }
+        }
+
+        /// <summary>
+        /// The message of a `codex exec --json` `error` or `turn.failed` event, or null for any other line.
+        /// </summary>
+        /// <remarks>Codex also reports reconnect attempts as `error` events, so one doesn't end the run.</remarks>
+        internal static string? ReadCodexError(string line, out bool turnFailed)
+        {
+            turnFailed = false;
+            if (line.IndexOf("\"error\"", StringComparison.Ordinal) < 0 && line.IndexOf("\"turn.failed\"", StringComparison.Ordinal) < 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                var json = JsonObject.Parse(line);
+                var type = json["type"]?.ToString();
+                if (type != "error" && type != "turn.failed")
+                {
+                    return null;
+                }
+                turnFailed = type == "turn.failed";
+                return ReadCodexErrorMessage(json);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static string ReadCodexErrorMessage(JsonObject json)
+        {
+            string? message = null;
+            var error = json["error"];
+            if (error is JsonObject errorObject)
+            {
+                message = errorObject["message"]?.ToString();
+            }
+            else if (error is JsonValue errorValue && errorValue.Type == JsonNodeType.String)
+            {
+                message = errorValue.ToString();
+            }
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                message = json["message"]?.ToString();
+            }
+            return string.IsNullOrWhiteSpace(message) ? "the request failed without an error message" : message!.Trim();
+        }
+
+        private static string CodexErrorMessage(string error) => $"Codex reported an error: {error}";
+
+        internal ProcessStartInfo CreateExecProcessStartInfo(
+            string executable,
+            string lastMessagePath,
+            string additionalArguments)
+        {
+            var processStartInfo = new ProcessStartInfo
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+
+            ConfigureExecutable(processStartInfo, executable);
+            ApplyLoginShellPath(processStartInfo);
+            AddExecArguments(processStartInfo, lastMessagePath);
+            CommandLineArguments.AppendTo(processStartInfo, additionalArguments);
+            AddStdinPromptArgument(processStartInfo);
+            return processStartInfo;
+        }
+
+        private static void AddStdinPromptArgument(ProcessStartInfo processStartInfo)
+        {
+            // `-` tells `codex exec` to read the prompt from stdin. Keeping the prompt out
+            // of argv avoids cmd.exe's 8,191-character command-line limit on Windows.
+            processStartInfo.ArgumentList.Add("--");
+            processStartInfo.ArgumentList.Add("-");
         }
 
         private static void AddExecArguments(ProcessStartInfo processStartInfo, string lastMessagePath)
@@ -288,6 +451,15 @@ namespace Meta.XR.AI.AgentBridge
         /// </summary>
         private static Task AddAssistantMessageOnMainThreadAsync(string content, CallerIdentity? caller)
         {
+            // On the main thread, queue it behind the progress messages already queued and run the queue now:
+            // the update loop that drains it stops while the editor is minimized.
+            if (MainThreadDispatcher.IsMainThread)
+            {
+                MainThreadDispatcher.ExecuteOnMainThread(() => ConversationManager.AddMessage("assistant", content, caller: caller));
+                MainThreadDispatcher.Flush();
+                return Task.CompletedTask;
+            }
+
             var tcs = new TaskCompletionSource<bool>();
             MainThreadDispatcher.ExecuteOnMainThread(() =>
             {
@@ -328,36 +500,8 @@ namespace Meta.XR.AI.AgentBridge
                     return;
                 }
 
-                string? toolName = null;
-                string? status = null;
+                if (!TryGetCodexProgress(json, out var tName, out var tStatus)) return;
 
-                if (type == "turn.started")
-                {
-                    toolName = "Analyzing";
-                    status = "Analyzing your project…";
-                }
-                else if (type == "item.started")
-                {
-                    // Emit progress only on item.started, not item.completed: codex sends both
-                    // for every item, so acting on both would produce a duplicate progress line.
-                    var item = json["item"] as JsonObject;
-                    switch (item?["type"]?.ToString())
-                    {
-                        case "command_execution":
-                            toolName = "Bash";
-                            status = CleanCodexCommand(item?["command"]?.ToString());
-                            break;
-                        case "reasoning":
-                            toolName = "Analyzing";
-                            status = "Reasoning about your project…";
-                            break;
-                    }
-                }
-
-                if (toolName == null || string.IsNullOrEmpty(status)) return;
-
-                var tName = toolName;
-                var tStatus = status!;
                 MainThreadDispatcher.ExecuteOnMainThread(() =>
                 {
                     ConversationManager.AddMessage(new ConversationMessage
@@ -382,24 +526,54 @@ namespace Meta.XR.AI.AgentBridge
         }
 
         /// <summary>
-        /// Strip the `/bin/bash -lc '…'` wrapper codex puts around shell commands so the
-        /// status line shows just the command. Falls back to a generic label.
+        /// The tool name and status line a codex `--json` event shows as progress, or false for
+        /// events that show none.
         /// </summary>
-        private static string CleanCodexCommand(string? command)
+        internal static bool TryGetCodexProgress(JsonObject json, out string toolName, out string status)
         {
-            if (string.IsNullOrEmpty(command)) return "Running analysis command…";
-            var cmd = command!.Trim();
-            const string prefix = "/bin/bash -lc ";
-            if (cmd.StartsWith(prefix, StringComparison.Ordinal))
+            string? name = null;
+            string? text = null;
+
+            var type = json["type"]?.ToString();
+            if (type == "turn.started")
             {
-                cmd = cmd.Substring(prefix.Length).Trim();
-                if (cmd.Length >= 2 && (cmd[0] == '\'' || cmd[0] == '"') && cmd[cmd.Length - 1] == cmd[0])
+                name = "Analyzing";
+                text = "Analyzing your project…";
+            }
+            else if (type == "item.started")
+            {
+                // Emit progress only on item.started, not item.completed: codex sends both
+                // for every item, so acting on both would produce a duplicate progress line.
+                var item = json["item"] as JsonObject;
+                switch (item?["type"]?.ToString())
                 {
-                    cmd = cmd.Substring(1, cmd.Length - 2);
+                    case "command_execution":
+                        name = "Bash";
+                        text = CleanCodexCommand(item?["command"]?.ToString());
+                        break;
+                    case "reasoning":
+                        name = "Analyzing";
+                        text = "Reasoning about your project…";
+                        break;
                 }
             }
-            return cmd;
+            else if (type == "error" || type == "turn.failed")
+            {
+                name = "Error";
+                text = ReadCodexErrorMessage(json);
+            }
+
+            toolName = name ?? string.Empty;
+            status = text ?? string.Empty;
+            return name != null && !string.IsNullOrEmpty(text);
         }
+
+        /// <summary>
+        /// Status line for a codex shell command (see <see cref="ConversationStreamParser.FormatShellCommand"/>).
+        /// Falls back to a generic label.
+        /// </summary>
+        internal static string CleanCodexCommand(string? command) =>
+            ConversationStreamParser.FormatShellCommand(command) ?? "Running analysis command…";
 
         /// <summary>
         /// Parse a `codex exec --json` line for the terminal `turn.completed` usage event
@@ -515,29 +689,9 @@ namespace Meta.XR.AI.AgentBridge
 
         public override async Task CancelCurrentOperationAsync()
         {
-            Process? processToKill;
-
-            lock (_processLock)
+            if (await _runs.CancelAsync())
             {
-                processToKill = _currentProcess;
-                if (IsProcessRunning(processToKill))
-                    _cancellationRequested = true;
-                else
-                    processToKill = null;
-            }
-
-            if (processToKill != null)
-            {
-                try
-                {
-                    Log.Info("Cancelling Codex operation");
-                    processToKill.Kill();
-                    await Task.Run(() => processToKill.WaitForExit(5000));
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning($"Error killing Codex process: {ex.Message}");
-                }
+                Log.Info("Cancelled Codex operation");
             }
         }
 
@@ -547,28 +701,9 @@ namespace Meta.XR.AI.AgentBridge
 
             if (disposing)
             {
+                _runs.Kill();
                 _executionSemaphore?.Dispose();
                 _validationSemaphore.Dispose();
-
-                lock (_processLock)
-                {
-                    if (_currentProcess != null)
-                    {
-                        try
-                        {
-                            if (IsProcessRunning(_currentProcess))
-                            {
-                                _currentProcess.Kill();
-                            }
-                            _currentProcess.Dispose();
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Warning($"Error disposing process: {ex.Message}");
-                        }
-                        _currentProcess = null;
-                    }
-                }
             }
 
             _disposed = true;
@@ -654,27 +789,15 @@ namespace Meta.XR.AI.AgentBridge
                     try
                     {
                         smokeLastMessagePath = Path.GetTempFileName();
-                        var smokeTest = new ProcessStartInfo
-                        {
-                            UseShellExecute = false,
-                            RedirectStandardInput = true,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            CreateNoWindow = true
-                        };
-                        ConfigureExecutable(smokeTest, ResolveExecutable(configuredPath, "codex"));
-                        AddExecArguments(smokeTest, smokeLastMessagePath);
-                        foreach (var argument in additionalArguments)
-                        {
-                            smokeTest.ArgumentList.Add(argument);
-                        }
-                        smokeTest.ArgumentList.Add("--");
-                        smokeTest.ArgumentList.Add(CommandLineArguments.ValidationPrompt);
-                        ApplyLoginShellPath(smokeTest);
+                        var smokeTest = CreateExecProcessStartInfo(
+                            ResolveExecutable(configuredPath, "codex"),
+                            smokeLastMessagePath,
+                            AdditionalCommandLineArguments);
 
                         _currentValidationResult = await CommandLineArguments.RunSmokeTestAsync(
                             smokeTest,
-                            "Codex");
+                            "Codex",
+                            CommandLineArguments.ValidationPrompt);
                         return _currentValidationResult;
                     }
                     finally

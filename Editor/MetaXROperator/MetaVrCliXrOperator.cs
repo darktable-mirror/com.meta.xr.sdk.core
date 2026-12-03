@@ -23,7 +23,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Meta.XR.AI.AgentBridge;
-using Meta.XR.Guides.Editor.SdkUpgrader;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Guides.Editor.Welcome;
 using Meta.XR.Json;
 using UnityEditor;
@@ -174,7 +174,7 @@ namespace Meta.XR.Editor
         {
             try
             {
-                return SdkUpgraderData.ParseCliVersion(node?.Value<string>());
+                return MetaVrCli.ParseVersion(node?.Value<string>());
             }
             catch
             {
@@ -220,7 +220,7 @@ namespace Meta.XR.Editor
         // Last authoritative result, persisted so a reopened panel renders the right state at once
         // instead of flashing a wrong one for the duration of the probe. There is no cheap on-disk
         // seed available: the tool install root is the platform config dir (%APPDATA%/metavr on
-        // Windows), which is NOT SdkUpgraderData.MetaVrHome() (~/.metavr). BOTH halves of the state
+        // Windows), which is NOT MetaVrCli.HomeDirectory() (~/.metavr). BOTH halves of the state
         // are persisted — persisting only "installed" is what used to make the Update button
         // disappear and reappear on every panel focus.
         private const string InstalledPrefKey = "Meta.XR.MetaXROperator.MetaVrCli.XrOperatorInstalled";
@@ -252,7 +252,7 @@ namespace Meta.XR.Editor
         private static int _probeEpoch;
 
         /// <summary>
-        /// Cached metavr binary path. <see cref="SdkUpgraderData.FindMetaVrCliBinary"/> does a
+        /// Cached metavr binary path. <see cref="MetaVrCli.FindBinary"/> does a
         /// recursive scan of the npm cache plus a full PATH walk on every call and is not cached
         /// upstream; the panel would otherwise call it several times per UI build.
         /// </summary>
@@ -263,8 +263,8 @@ namespace Meta.XR.Editor
                 if (_metavrPathProbed) return _metavrPath;
             }
 
-            // Resolved on the calling (main) thread: FindMetaVrCliBinary reads Application.platform.
-            var path = SdkUpgraderData.FindMetaVrCliBinary();
+            // Resolved on the calling (main) thread: FindBinary reads Application.platform.
+            var path = MetaVrCli.FindBinary();
             var now = EditorApplication.timeSinceStartup;
             lock (_probeLock)
             {
@@ -279,7 +279,7 @@ namespace Meta.XR.Editor
         /// Drops the cached state once it is older than <see cref="CacheTtlSeconds"/>, so a CLI or
         /// tool installed from a terminal is picked up without restarting Unity. Called at the top
         /// of the provider's descriptor build (i.e. on every panel refresh), so the TTL is what
-        /// keeps the expensive <see cref="SdkUpgraderData.FindMetaVrCliBinary"/> rescan and the
+        /// keeps the expensive <see cref="MetaVrCli.FindBinary"/> rescan and the
         /// ~1.5s `tools info` probe from running several times per UI build. Main thread only.
         /// </summary>
         internal static void InvalidateIfStale()
@@ -508,7 +508,7 @@ namespace Meta.XR.Editor
         /// </summary>
         /// <remarks>
         /// Deliberately does NOT mirror the Welcome card's internal-only widening of
-        /// <c>supportsDirectInstall</c> via <c>SdkUpgraderData.MetaVrCliStateOverride</c>: that
+        /// <c>supportsDirectInstall</c> via <c>MetaVrCli.StateOverride</c>: that
         /// override exists so internal developers can preview the card's CTA text, and honoring it
         /// here would surface a functional Install button on a platform where
         /// <c>MetaVrCliInstaller</c> has no installer and the click could only fail.
@@ -612,8 +612,7 @@ namespace Meta.XR.Editor
             if (r.timedOut || r.exitCode != 0)
             {
                 // An out-of-date CLI is a common cause and the raw CLI text rarely says so.
-                if (SdkUpgraderData.GetMetaVrCliState(SdkUpgraderCliMinVersion)
-                    == SdkUpgraderData.MetaVrCliState.Outdated)
+                if (MetaVrCli.GetState(SdkUpgraderCliMinVersion) == MetaVrCliState.Outdated)
                 {
                     return (false, AIToolsSetupStrings.Errors.MetaVrCliOutdatedForInstall);
                 }

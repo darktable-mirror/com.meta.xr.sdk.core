@@ -186,21 +186,21 @@ namespace Meta.XR.Guides.Editor.Welcome
                     label = "Samples and Showcases",
                     description = "Working examples and best practices for Meta XR development.",
                     linkText = "Browse samples",
-                    url = "https://developers.meta.com/horizon/code-samples/unity"
+                    url = "https://developers.meta.com/vr/code-samples/unity"
                 },
                 new ResourceContent
                 {
                     label = "Building with Unity",
                     description = "Guides and tutorials to get started with Meta XR SDK.",
                     linkText = "Read documentation",
-                    url = "https://developers.meta.com/horizon/develop/unity"
+                    url = "https://developers.meta.com/vr/develop/unity"
                 },
                 new ResourceContent
                 {
                     label = "API Reference",
                     description = "Detailed API documentation for all Meta XR SDK modules.",
                     linkText = "View API reference",
-                    url = "https://developers.meta.com/horizon/reference/unity"
+                    url = "https://developers.meta.com/vr/reference/unity"
                 }
             },
             xrToolsOrder = new[]

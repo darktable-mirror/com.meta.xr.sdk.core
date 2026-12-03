@@ -480,7 +480,18 @@ namespace Meta.XR.AI.AgentBridge
             {
                 if (GUILayout.Button("Refresh"))
                 {
-                    TriggerValidation(validationService);
+                    // Argument results live in memory only, so after a domain reload or editor restart
+                    // the banner reads "Validation Required" until the arguments are validated again.
+                    if (service is IServiceCommandLineArgumentsValidation argumentsValidation &&
+                        service is IServiceCommandLineArguments { AdditionalCommandLineArguments: var arguments } &&
+                        !string.IsNullOrWhiteSpace(arguments))
+                    {
+                        TriggerCommandLineArgumentsValidation(argumentsValidation);
+                    }
+                    else
+                    {
+                        TriggerValidation(validationService);
+                    }
                 }
             }
 

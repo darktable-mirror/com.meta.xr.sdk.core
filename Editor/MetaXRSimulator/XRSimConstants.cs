@@ -29,11 +29,11 @@ namespace Meta.XR.Simulator.Editor
 
 #if UNITY_EDITOR_OSX
         public const string AppId = "9961418137219995";
-        public const string ReleaseNotesUrl = "https://developers.meta.com/horizon/downloads/package/meta-xr-simulator-mac-arm";
+        public const string ReleaseNotesUrl = "https://developers.meta.com/vr/downloads/package/meta-xr-simulator-mac-arm";
         public const string UnityXRPackage = "com.unity.xr.openxr@>=1.13.0";
 #elif UNITY_EDITOR_WIN
         public const string AppId = "28549923061320041";
-        public const string ReleaseNotesUrl = "https://developers.meta.com/horizon/downloads/package/meta-xr-simulator-windows";
+        public const string ReleaseNotesUrl = "https://developers.meta.com/vr/downloads/package/meta-xr-simulator-windows";
         public const string UnityXRPackage = "com.unity.xr.openxr";
 #else
         // Linux / unsupported platform - Meta XR Simulator is not supported, but provide defaults so the package compiles.

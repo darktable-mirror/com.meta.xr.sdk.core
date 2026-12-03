@@ -234,7 +234,7 @@ namespace Meta.XR.RuntimeOptimizer.Core
 #endif
 
 #if (UNITY_ANDROID && !UNITY_EDITOR)
-    private const string pluginName = "LibRuntimeOptimizer";
+    private const string pluginName = "RuntimeOptimizer";
 #else
         private const string pluginName = "RuntimeOptimizer_Plugin_dll";
 #endif

@@ -47,4 +47,16 @@ namespace Meta.XR.ImmersiveDebugger.DevAgent
         /// <summary>Abandons the current session without emitting a final transcript.</summary>
         void Cancel();
     }
+
+    /// <summary>
+    /// A dictation backend whose on-device speech model may need a one-time download before first use.
+    /// </summary>
+    internal interface IVoiceModelStatusSource
+    {
+        /// <summary>
+        /// Fires with true when voice input is waiting on the model download (once per affected
+        /// session) and with false once the model is available.
+        /// </summary>
+        event Action<bool> OnModelPreparingChanged;
+    }
 }

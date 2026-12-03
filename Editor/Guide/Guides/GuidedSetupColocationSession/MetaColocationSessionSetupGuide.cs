@@ -34,9 +34,9 @@ namespace Meta.XR.Guides.Editor
     internal class MetaColocationSessionSetupGuide : GuidedSetup
     {
         private const string MetaDashboardURL = "https://developer.oculus.com/manage";
-        private const string CreateOrgDocURL = "https://developers.meta.com/horizon/resources/publish-account-management-intro";
-        private const string VerifyOrgDocURL = "https://developers.meta.com/horizon/resources/publish-organization-verification";
-        private const string AddTestUserDocURL = "https://developers.meta.com/horizon/resources/test-users";
+        private const string CreateOrgDocURL = "https://developers.meta.com/vr/resources/publish-account-management-intro";
+        private const string VerifyOrgDocURL = "https://developers.meta.com/vr/resources/publish-organization-verification";
+        private const string AddTestUserDocURL = "https://developers.meta.com/vr/resources/test-users";
         private static GuideWindow _window;
         private static Icon _infoLabel;
         private const int ContentHeight = 600;

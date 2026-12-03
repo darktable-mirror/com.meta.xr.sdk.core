@@ -33,6 +33,35 @@ namespace Meta.XR.AI.AgentBridge.Acp
     internal static class AcpParser
     {
         /// <summary>
+        /// Track open tool calls from ACP <c>tool_call</c> and <c>tool_call_update</c> notifications so the
+        /// stall watchdog waits while a tool runs.
+        /// </summary>
+        internal static void TrackToolCalls(SessionUpdateParams update, AgentActivityMonitor monitor)
+        {
+            var updateType = update.UpdateType;
+            if (updateType != "tool_call" && updateType != "tool_call_update")
+            {
+                return;
+            }
+
+            var toolCallId = update.Update["toolCallId"]?.ToString() ?? string.Empty;
+            switch (update.Update["status"]?.ToString())
+            {
+                case "completed":
+                case "failed":
+                    monitor.ToolFinished(toolCallId);
+                    break;
+                case "pending":
+                case "in_progress":
+                    monitor.ToolStarted(toolCallId);
+                    break;
+                case null when updateType == "tool_call":
+                    monitor.ToolStarted(toolCallId);
+                    break;
+            }
+        }
+
+        /// <summary>
         /// Converts an ACP session/update notification into a ConversationInfo.
         /// Used by GeminiCliService to map ACP streaming updates to the shared conversation model.
         /// </summary>
@@ -100,11 +129,16 @@ namespace Meta.XR.AI.AgentBridge.Acp
                             _ => string.IsNullOrEmpty(kind) ? "Tool" : kind
                         };
 
+                        // "kind" is optional, so a title that launches a shell is summarized whatever its kind.
+                        var shownTitle = kind == "execute" || ConversationStreamParser.IsShellInvocation(title)
+                            ? ConversationStreamParser.FormatShellCommand(title) ?? title
+                            : title;
+
                         return new ConversationStreamParser.ConversationInfo
                         {
                             HasContent = true,
                             MessageType = "tool_use",
-                            Content = $"[{toolLabel}] ({title})",
+                            Content = $"[{toolLabel}] ({shownTitle})",
                             ToolName = toolLabel,
                             MessageId = $"acp_tool_{toolCallId}",
                             IsStreaming = false,

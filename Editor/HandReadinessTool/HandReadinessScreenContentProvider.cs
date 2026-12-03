@@ -52,6 +52,11 @@ namespace Meta.HandReadinessTool.Editor
 
         private static Dictionary<string, string> _entries;
 
+        /// <summary>
+        /// Raised after a remote or override payload replaces the screen copy.
+        /// </summary>
+        internal static event Action OnContentChanged;
+
         static HandReadinessScreenContentProvider()
         {
             InitializeOnLoad.Register(Initialize);
@@ -103,12 +108,18 @@ namespace Meta.HandReadinessTool.Editor
                     return;
                 }
 
-                _entries = BuildMap(payload.entries);
+                SetEntries(BuildMap(payload.entries));
             }
             catch (Exception)
             {
                 // Remote fetch threw — keep the bundled screen copy.
             }
+        }
+
+        internal static void SetEntries(Dictionary<string, string> entries)
+        {
+            _entries = entries;
+            OnContentChanged?.Invoke();
         }
 
         private static Dictionary<string, string> BuildMap(ScreenCopyEntry[] entries)

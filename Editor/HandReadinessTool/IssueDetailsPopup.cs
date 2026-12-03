@@ -31,6 +31,8 @@ using TelemetryConstants = Meta.HandReadinessTool.Editor.HandReadinessTelemetryC
 using Debug = UnityEngine.Debug;
 using RLDSButton = Meta.XR.Editor.UserInterface.RLDS.Button;
 using ActionLinkDescription = Meta.XR.Editor.UserInterface.ActionLinkDescription;
+using Origins = Meta.XR.Editor.Id.Origins;
+using RLDSTelemetry = Meta.XR.Editor.UserInterface.RLDSTelemetry;
 
 namespace Meta.HandReadinessTool.Editor
 {
@@ -158,6 +160,7 @@ namespace Meta.HandReadinessTool.Editor
         {
             var root = rootVisualElement;
             root.Clear();
+            RLDSTelemetry.SetScope(root, Origins.GuidedSetup, "IssueDetailsPopup");
 
             var lightMode = !EditorGUIUtility.isProSkin;
             var styleSheet = RLDSUtils.LoadStyleSheet(lightMode);
@@ -441,6 +444,7 @@ namespace Meta.HandReadinessTool.Editor
                 {
                     Content = new GUIContent("Copy to clipboard"),
                     Action = CopyToClipboard,
+                    Origin = Origins.GuidedSetup,
                 },
                 RLDSConstants.ButtonVariant.Secondary,
                 RLDSConstants.ButtonSize.Large)
@@ -460,6 +464,7 @@ namespace Meta.HandReadinessTool.Editor
                 {
                     Content = new GUIContent(_issue.IsFixed ? "\u2713 Completed" : "\u2713 Mark as complete"),
                     Action = _issue.IsFixed ? (Action)(() => { }) : OnMarkComplete,
+                    Origin = Origins.GuidedSetup,
                 },
                 RLDSConstants.ButtonVariant.Primary,
                 RLDSConstants.ButtonSize.Large).Build();

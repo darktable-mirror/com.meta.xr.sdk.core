@@ -453,7 +453,11 @@ namespace Meta.XR.Editor.StatusMenu
                 {
                     UnityEditor.PackageManager.UI.Window.Open(CorePackageId);
                 }
-                Close();
+                // Like a row click: the dropdown dismisses itself, the docked window stays open.
+                if (_isDropdown)
+                {
+                    Close();
+                }
             };
             root.Add(banner.Build());
         }
@@ -600,7 +604,7 @@ namespace Meta.XR.Editor.StatusMenu
             return new BadgeTag(text, type, BadgeTagSize.Small).Build();
         }
 
-        // Renders one or more severity badges on a single row (e.g. the Project setup tool's
+        // Renders one or more severity badges on a single row (e.g. the Project Setup Tool's
         // red "outstanding issues" and amber "manually fixable items").
         private static VisualElement BuildStatusBadges(
             System.Collections.Generic.IReadOnlyList<(string text, Color? color)> badges)
@@ -789,6 +793,7 @@ namespace Meta.XR.Editor.StatusMenu
             }
 
             _items = DeriveItems();
+            RefreshUpdateState();
             if (rootVisualElement != null && Meta.XR.Editor.Callbacks.InitializeOnLoad.EditorReady)
             {
                 BuildUI(rootVisualElement);
@@ -801,8 +806,20 @@ namespace Meta.XR.Editor.StatusMenu
             if (this == null) return;
             if (rootVisualElement == null) return;
             if (!Meta.XR.Editor.Callbacks.InitializeOnLoad.EditorReady) return;
+            RefreshUpdateState();
             BuildUI(rootVisualElement);
             Repaint();
+        }
+
+        // Update availability can change while the docked window stays open (e.g. the SDK update check
+        // resolving), so live rebuilds re-read it. The dropdown keeps the state it opened with because
+        // its height was sized to that content.
+        private void RefreshUpdateState()
+        {
+            if (_isDropdown) return;
+            var latestVersion = ToolRegistry.LatestAvailableVersion;
+            _isUpdateAvailable = latestVersion.HasValue;
+            _latestVersionText = latestVersion?.ToString();
         }
 
         private void OnBecameVisible() => RebuildIfEmpty();

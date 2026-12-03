@@ -1,6 +1,6 @@
 ---
 name: hz-meta-xr-operator
-description: Drives Meta Quest and Horizon OS XR apps from an AI agent via the Meta XR Operator OpenXR API layer and MCP tools, including setup, head-pose control, controller input, and runtime verification.
+description: "Drives Meta VR and Horizon OS XR apps from an agent via the Meta XR Operator OpenXR layer and openxr_* MCP tools: setup, head pose, controller input, and runtime checks. Use when an agent must play, test, or verify a running XR app. Start here before the other hz-meta-xr-operator-* skills."
 allowed-tools:
   - Bash(metavr:*)
   - Bash(hzdb:*)
@@ -20,7 +20,7 @@ Meta XR Operator is available as tools within an MCP server. If the tools are un
 
 - If using Unity, follow steps within the Meta XR Core SDK's AI Tools Setup window to install the XR Operator MCP Server
 - Download the standalone Meta XR Operator package from Meta Developer Center, which contains the XR Operator MCP Server
-- Install Meta VR CLI v1.3.0+ from the Meta Quest Developer Hub (MQDH) or the Meta Developer Center, then install Meta XR Operator as a tool within the Meta VR CLI. The Meta XR Operator tools will then be federated and exposed directly within Meta VR CLI's MCP server.
+- Install Meta VR CLI v1.3.0+ from the Meta Quest Developer Hub (MQDH) or the Meta Developer Center, then install Meta XR Operator as a tool within the Meta VR CLI. The Meta XR Operator tools will then be federated and exposed directly within Meta VR CLI's MCP server. Confirm the proxy is healthy with `metavr xroperator status` before driving a session.
 
 In Unity, prerequisites are the **Meta XR Core SDK** package and **Meta XR Simulator**; complete setup via the **Meta Project Setup Tool** / **Meta XR Settings** window and check Meta XR Operator's status in the toolbar under **Meta**. These skills ship in the Meta XR Core SDK at `Editor/MetaXROperator/Skills`.
 
@@ -57,7 +57,7 @@ XR Operator provides tools for AI agents to fully drive and inject simulated inp
 - **Smooth movements:** Use the `duration` parameter on `openxr_set_head_pose` and `openxr_set_controller_pose` for realistic motion.
 - **Controller input values:** Buttons are 0/1, Trigger/Grip are 0.0–1.0, Thumbstick is -1.0 to 1.0 on each axis.
 - **Hold inputs across frames** — setting an input to 1 and immediately to 0 may be missed by `Update()`.
-- For information about simulating hand tracking and gaze, see the **hz-meta-xr-operator-hand-tracking** skill.
+- For information about simulating hand tracking and gaze, including custom hand gestures (hand presets), see the **hz-meta-xr-operator-hand-tracking** skill.
 
 Note: **You drive simulated devices — nothing needs to be "active" first.** Every pose and input you set is injected into the app, which observes it exactly as if it came from real hardware. Invalid, untracked, or non-active inputs for controllers and hands might be normal on a fresh session - not errors. Just set a controller or hand pose, and the respective input should become active. Only if the app still doesn't respond *after* you drive input should you suspect project config.
 

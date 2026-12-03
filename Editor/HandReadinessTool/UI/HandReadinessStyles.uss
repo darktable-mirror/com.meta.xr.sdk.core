@@ -179,6 +179,11 @@
     -unity-background-image-tint-color: var(--rlds-icon-positive);
 }
 
+.hrt-themed-icon--negative {
+    -unity-background-scale-mode: scale-to-fit;
+    -unity-background-image-tint-color: var(--rlds-icon-negative);
+}
+
 .rlds-badge-pill--neutral .hrt-themed-icon--positive {
     -unity-background-image-tint-color: var(--rlds-icon-positive);
 }
@@ -534,6 +539,7 @@
 
 .hrt-resume-banner__description {
     flex-shrink: 1;
+    min-width: 0;
     margin-right: var(--rlds-spacing-md);
     color: var(--rlds-text-placeholder);
     white-space: normal;
@@ -552,10 +558,6 @@
 .hrt-resume-copy:hover {
     background-color: var(--rlds-surface-secondary-background);
     border-color: var(--rlds-border-color);
-}
-
-.hrt-resume-copy--copied .rlds-button-icon--left {
-    -unity-background-image-tint-color: var(--rlds-icon-positive);
 }
 
 /* Match the icon to the 12px command text (RLDS default is 16px). */

@@ -1,6 +1,6 @@
 ---
 name: hz-meta-xr-operator-unity-meta-quest
-description: Quest-specific gotchas for using Meta XR Operator to test a Unity app on a Meta Quest headset — the required OpenXR controller interaction profile, Development-build requirement, the OVRRaycaster ray aim offset, head-pose limits, capture consent, the device sysprops to set, and verbose input tracing for debugging clicks.
+description: "Fixes headset-only failures when testing Unity apps with Meta XR Operator on a physical Meta VR and Horizon OS device: OpenXR controller profile, Development build, OVRRaycaster aim offset, capture consent, and sysprops. Use when Operator input works in the simulator but not on a Quest."
 allowed-tools:
   - Bash(adb:*)
 ---

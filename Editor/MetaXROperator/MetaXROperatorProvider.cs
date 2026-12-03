@@ -27,6 +27,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Meta.XR.AI.AgentBridge;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Guides.Editor.Welcome;
 using Meta.XR.Editor.UserInterface;
 using Meta.XR.Json;
@@ -956,22 +957,6 @@ namespace Meta.XR.Editor
             return null;
         }
 
-        internal static string GetSkillsDestinationForService(string serviceId, string projectRoot)
-        {
-            if (string.IsNullOrEmpty(projectRoot))
-                return null;
-
-            var service = AIServiceRegistry.GetService(serviceId);
-            var subPath = service?.SkillsSubPath ?? Path.Combine(".ai", "skills");
-            var combined = Path.Combine(projectRoot, subPath);
-
-            // SkillsSubPath may use forward slashes (e.g. ".claude/skills"); normalize so the
-            // whole path uses one consistent separator for the platform.
-            return combined
-                .Replace('/', Path.DirectorySeparatorChar)
-                .Replace('\\', Path.DirectorySeparatorChar);
-        }
-
         internal static int CountBundledSkills()
         {
             var sourceDir = FindSkillsDirectory();
@@ -987,7 +972,7 @@ namespace Meta.XR.Editor
         internal static int CountInstalledSkills(string serviceId, string projectRoot)
         {
             var sourceDir = FindSkillsDirectory();
-            var destDir = GetSkillsDestinationForService(serviceId, projectRoot);
+            var destDir = SkillsSupport.GetDestinationForService(serviceId, projectRoot);
             if (sourceDir == null || destDir == null || !Directory.Exists(destDir))
                 return 0;
 
@@ -1024,7 +1009,7 @@ namespace Meta.XR.Editor
 
         internal static bool IsSkillInstalled(string skillName, string serviceId, string projectRoot)
         {
-            var destDir = GetSkillsDestinationForService(serviceId, projectRoot);
+            var destDir = SkillsSupport.GetDestinationForService(serviceId, projectRoot);
             if (string.IsNullOrEmpty(destDir))
                 return false;
             return File.Exists(Path.Combine(destDir, skillName, "SKILL.md"));
@@ -1051,7 +1036,7 @@ namespace Meta.XR.Editor
                 if (!Directory.Exists(sourceSkillDir) || !HasSkillEntryFile(sourceSkillDir))
                     return false;
 
-                var destDir = GetSkillsDestinationForService(serviceId, projectRoot);
+                var destDir = SkillsSupport.GetDestinationForService(serviceId, projectRoot);
                 if (string.IsNullOrEmpty(destDir))
                     return false;
 
@@ -1081,7 +1066,7 @@ namespace Meta.XR.Editor
                 if (sourceDir == null)
                     return (0, null, AIToolsSetupStrings.Errors.SkillsDirectoryNotFound);
 
-                var destDir = GetSkillsDestinationForService(serviceId, projectRoot);
+                var destDir = SkillsSupport.GetDestinationForService(serviceId, projectRoot);
                 Directory.CreateDirectory(destDir);
 
                 var count = 0;
@@ -1111,7 +1096,9 @@ namespace Meta.XR.Editor
             string serviceId, Action onStateChanged)
         {
             var projectRoot = AIToolsSetupModel.GetCurrentProjectRoot();
+            var stopwatch = Stopwatch.StartNew();
             var result = await Task.Run(() => InstallSkills(serviceId, projectRoot));
+            stopwatch.Stop();
 
             _skillsInstallServiceId = serviceId;
             if (result.error == null)
@@ -1126,6 +1113,19 @@ namespace Meta.XR.Editor
                 SkillsInstallResultMessage = result.error;
                 SkillsInstallResultSuccess = false;
             }
+
+            // InstallSkills walks the same bundled folders this lists, so it is both the id list and
+            // the attempted total.
+            var bundledSkillNames = GetBundledSkillNames();
+
+            SkillsSupport.SendInstallEvent(
+                AIToolsSetupTelemetryConstants.Subject.Skills,
+                serviceId,
+                result.count,
+                AIToolsSetupTelemetry.FormatSkillIds(bundledSkillNames),
+                stopwatch.ElapsedMilliseconds,
+                result.error,
+                bundledSkillNames.Count);
 
             onStateChanged?.Invoke();
         }
@@ -1430,22 +1430,18 @@ namespace Meta.XR.Editor
                 }
             }
 
+            container.Add(SkillsSupport.BuildSectionHeading(AIToolsSetupStrings.Skills.SectionTitle));
+
             var description = new Label(AIToolsSetupStrings.Descriptions.SkillsSection);
             description.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
             description.style.whiteSpace = WhiteSpace.Normal;
             description.style.marginBottom = RLDSConstants.Spacing.SizeSM;
             container.Add(description);
 
-            var destination = GetSkillsDestinationForService(serviceId, projectRoot);
-            if (!string.IsNullOrEmpty(destination))
-            {
-                var destLabel = new Label(
-                    string.Format(AIToolsSetupStrings.Skills.DestinationFormat, destination));
-                destLabel.AddToClassList(RLDSConstants.Typography.Meta);
-                destLabel.style.whiteSpace = WhiteSpace.Normal;
-                destLabel.style.marginBottom = RLDSConstants.Spacing.SizeSM;
+            var destLabel = SkillsSupport.BuildDestinationLabel(
+                SkillsSupport.GetDestinationForService(serviceId, projectRoot));
+            if (destLabel != null)
                 container.Add(destLabel);
-            }
 
             if (skillNames.Count > 0)
             {

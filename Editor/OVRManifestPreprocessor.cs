@@ -94,7 +94,7 @@ public class OVRManifestPreprocessor : EditorWindow
             , EditorStyles.wordWrappedLabel);
         if (EditorGUILayout.LinkButton("Meta documentation"))
         {
-            Application.OpenURL("https://developers.meta.com/horizon/resources/publish-mobile-manifest");
+            Application.OpenURL("https://developers.meta.com/vr/resources/publish-mobile-manifest");
         }
         GUILayout.Space(15f);
 
@@ -510,6 +510,44 @@ public class OVRManifestPreprocessor : EditorWindow
         return false;
     }
 
+#if UNITY_2023_2_OR_NEWER
+    internal const string ActivityClassName = "com.unity3d.player.UnityPlayerActivity";
+    internal const string GameActivityClassName = "com.unity3d.player.UnityPlayerGameActivity";
+
+    private const string ActivityTheme = "@android:style/Theme.Black.NoTitleBar.Fullscreen";
+    private const string GameActivityTheme = "@style/Theme.AppCompat.DayNight.NoActionBar";
+
+    // The value itself is intentionally not cached: the developer can change the application entry at any
+    // point in the session and the manifest rewrite has to see the current one. Only the failure is latched,
+    // so a broken environment reports itself once instead of once per read.
+    private static bool _applicationEntryErrorLogged;
+
+    internal static bool IsUsingGameActivity
+    {
+        get
+        {
+            try
+            {
+                return PlayerSettings.Android.applicationEntry == AndroidApplicationEntry.GameActivity;
+            }
+            catch (Exception e)
+            {
+                if (!_applicationEntryErrorLogged)
+                {
+                    _applicationEntryErrorLogged = true;
+                    Debug.LogError($"Failed to check PlayerSettings.Android.applicationEntry. Android Build Support may not be installed. Error: {e.Message}");
+                }
+
+                return false;
+            }
+        }
+    }
+
+    // Activity the generated manifest declares as the application entry point, and therefore the one adb
+    // has to launch.
+    internal static string LaunchActivityClassName => IsUsingGameActivity ? GameActivityClassName : ActivityClassName;
+#endif
+
     private static XmlDocument LoadDocument(string sourceFile, bool skipAllModifications, bool modifyIfFound, bool enableSecurity, out string androidNamespaceURI)
     {
         // Load android manifest file
@@ -552,32 +590,33 @@ public class OVRManifestPreprocessor : EditorWindow
         }
 
 #if UNITY_2023_2_OR_NEWER
-            // replace UnityPlayerActivity to UnityPlayerGameActivity if GameActivity is selected in setting
-            bool isUsingGameActivity = false;
-            try
+            // Keep the declared activity in sync with the application entry selected in the Player Settings,
+            // in both directions: the class the manifest points at is only built into the player when its
+            // matching entry is selected.
+            if (doc.SelectSingleNode("/manifest/application/activity") is XmlElement activityNode)
             {
-                isUsingGameActivity = UnityEditor.PlayerSettings.Android.applicationEntry == UnityEditor.AndroidApplicationEntry.GameActivity;
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogError($"Failed to check PlayerSettings.Android.applicationEntry. Android Build Support may not be installed. Error: {e.Message}");
-                isUsingGameActivity = false;
-            }
-
-            if (isUsingGameActivity)
-            {
-                XmlElement activityNode = doc.SelectSingleNode("/manifest/application/activity") as XmlElement;
-                string activityName = activityNode.GetAttribute("name", androidNamespaceURI);
-                if (activityName == "com.unity3d.player.UnityPlayerActivity")
+                var isUsingGameActivity = IsUsingGameActivity;
+                var previousActivityName = isUsingGameActivity ? ActivityClassName : GameActivityClassName;
+                var selectedActivityName = isUsingGameActivity ? GameActivityClassName : ActivityClassName;
+                if (activityNode.GetAttribute("name", androidNamespaceURI) == previousActivityName)
                 {
-                    activityNode.SetAttribute("name", androidNamespaceURI, "com.unity3d.player.UnityPlayerGameActivity");
+                    activityNode.SetAttribute("name", androidNamespaceURI, selectedActivityName);
                 }
 
-                // use a Theme.AppCompat theme for the compatbility with UnityPlayerGameActivity
-                string activityTheme = activityNode.GetAttribute("theme", androidNamespaceURI);
-                if (activityTheme == "@android:style/Theme.Black.NoTitleBar.Fullscreen")
+                // Unity disables the declared activity when it does not match the selected entry, and the rename
+                // above keeps that flag, leaving the only launcher disabled and the app unlaunchable.
+                if (activityNode.GetAttribute("name", androidNamespaceURI) == selectedActivityName &&
+                    activityNode.GetAttribute("enabled", androidNamespaceURI) == "false")
                 {
-                    activityNode.SetAttribute("theme", androidNamespaceURI, "@style/Theme.AppCompat.DayNight.NoActionBar");
+                    activityNode.SetAttribute("enabled", androidNamespaceURI, "true");
+                }
+
+                // UnityPlayerGameActivity is only compatible with a Theme.AppCompat theme
+                var previousActivityTheme = isUsingGameActivity ? ActivityTheme : GameActivityTheme;
+                if (activityNode.GetAttribute("theme", androidNamespaceURI) == previousActivityTheme)
+                {
+                    activityNode.SetAttribute("theme", androidNamespaceURI,
+                        isUsingGameActivity ? GameActivityTheme : ActivityTheme);
                 }
             }
 #endif

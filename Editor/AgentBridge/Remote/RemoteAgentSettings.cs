@@ -169,8 +169,12 @@ namespace Meta.XR.AI.AgentBridge
             // Auto-start setting
             AutoStart.DrawForGUI(origin, owner);
 
-            // Windows Firewall section (Windows-only; no-op elsewhere)
-            WindowsFirewallUtility.DrawSettingsGUI();
+            // Windows Firewall section (Windows-only; no-op elsewhere). Only devices on the local network
+            // need the inbound rule; ADB reverse reaches the server through loopback.
+            if (localIp != NetworkUtilities.LoopbackAddress)
+            {
+                WindowsFirewallUtility.DrawSettingsGUI();
+            }
 
             // Access Token section
             EditorGUILayout.Space();

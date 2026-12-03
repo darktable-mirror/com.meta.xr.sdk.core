@@ -29,6 +29,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Meta.XR.Editor.Id;
 using Meta.XR.Editor.Settings;
+using Meta.XR.Json;
 using UnityEngine;
 
 namespace Meta.XR.AI.AgentBridge
@@ -41,12 +42,12 @@ namespace Meta.XR.AI.AgentBridge
     /// for multi-turn continuity.
     /// </summary>
     [RegisterAIService(ServiceId, "Muse Code", Priority = 50, ExecutableName = "muse", SkillsSubPath = ".agents/skills")]
-    public class MuseCodeService : AIServiceBase, IServiceCommandLineArguments, IServiceValidation, IServiceSettingsUI
+    public class MuseCodeService : AIServiceBase, IServiceCommandLineArguments, IServiceValidation, IServiceSettingsUI, IDetachedRunService
     {
         /// <summary>The unique service identifier for Muse Code.</summary>
         public const string ServiceId = "musecode";
 
-        private const int ExecutionTimeoutMinutes = 10;
+        private const string PromptFileName = "prompt.txt";
 
         /// <summary>Settings specific to the Muse Code service.</summary>
         public static class MuseCodeSettings
@@ -81,9 +82,8 @@ namespace Meta.XR.AI.AgentBridge
 
         private readonly SemaphoreSlim _executionSemaphore = new(1, 1);
         private readonly SemaphoreSlim _validationSemaphore = new(1, 1);
-        private readonly object _processLock = new();
-        private Process? _currentProcess;
-        private bool _cancellationRequested;
+        private readonly DetachedRunSlot _runs = new();
+        private TurnContext? _currentTurn;
         private bool _disposed;
         private ValidationResult _currentValidationResult = ValidationResult.Unknown();
 
@@ -100,6 +100,19 @@ namespace Meta.XR.AI.AgentBridge
             public bool SawDelta;
             public bool Closed;
             public string? LastSessionId;
+        }
+
+        // TurnContext as persisted across a script reload, so a resumed run keeps streaming into the same bubble.
+        [Serializable]
+        private sealed class TurnState
+        {
+            public string MessageId = string.Empty;
+            public bool HasError;
+            public string Error = string.Empty;
+            public bool SawTerminal;
+            public bool SawDelta;
+            public bool Closed;
+            public string LastSessionId = string.Empty;
         }
 
         /// <inheritdoc/>
@@ -145,10 +158,7 @@ namespace Meta.XR.AI.AgentBridge
             }
             catch (Exception ex)
             {
-                UnityEngine.Debug.LogException(ex);
-                ConversationManager.SetError(ex.GetType() == typeof(Exception)
-                    ? ex.Message
-                    : $"{ex.Message} ({ex.GetType().Name})");
+                RecordFailure(ex);
             }
             finally
             {
@@ -157,22 +167,94 @@ namespace Meta.XR.AI.AgentBridge
             }
         }
 
+        private static void RecordFailure(Exception ex)
+        {
+            UnityEngine.Debug.LogException(ex);
+            ConversationManager.SetError(ex.GetType() == typeof(Exception)
+                ? ex.Message
+                : $"{ex.Message} ({ex.GetType().Name})");
+        }
+
+        /// <inheritdoc />
+        DetachedRunRecord? IDetachedRunService.DetachForReload()
+        {
+            var record = _runs.Detach();
+            var ctx = _currentTurn;
+            if (record != null && ctx != null)
+            {
+                // The run is detached now, so the record has to reach the caller even without this state.
+                try
+                {
+                    record.ProviderState = JsonUtility.ToJson(new TurnState
+                    {
+                        MessageId = ctx.MessageId,
+                        HasError = ctx.Error != null,
+                        Error = ctx.Error ?? string.Empty,
+                        SawTerminal = ctx.SawTerminal,
+                        SawDelta = ctx.SawDelta,
+                        Closed = ctx.Closed,
+                        LastSessionId = ctx.LastSessionId ?? string.Empty
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning($"Could not save the Muse Code turn state for the script reload: {ex.Message}");
+                }
+            }
+            return record;
+        }
+
+        /// <inheritdoc />
+        async Task IDetachedRunService.ResumeAsync(DetachedRunRecord record)
+        {
+            _runs.BeginResume(record);
+            await _executionSemaphore.WaitAsync();
+            try
+            {
+                Log.Info($"Resuming Muse Code output after a script reload (caller: {record.CallerId})");
+                ConversationManager.IsActive = true;
+                ConversationManager.ClearError();
+
+                var state = string.IsNullOrEmpty(record.ProviderState)
+                    ? new TurnState()
+                    : JsonUtility.FromJson<TurnState>(record.ProviderState);
+                var ctx = new TurnContext
+                {
+                    MessageId = string.IsNullOrEmpty(state.MessageId) ? $"muse_{Guid.NewGuid():N}" : state.MessageId,
+                    Caller = record.Caller,
+                    Error = state.HasError ? state.Error : null,
+                    SawTerminal = state.SawTerminal,
+                    SawDelta = state.SawDelta,
+                    Closed = state.Closed,
+                    LastSessionId = string.IsNullOrEmpty(state.LastSessionId) ? null : state.LastSessionId
+                };
+                await FollowRunAsync(DetachedCliRun.Reattach(record), ctx);
+                ConversationManager.ClearError();
+            }
+            catch (Exception ex)
+            {
+                RecordFailure(ex);
+            }
+            finally
+            {
+                _runs.EndResume(record);
+                ConversationManager.IsActive = false;
+                _executionSemaphore.Release();
+            }
+        }
+
         private async Task ExecuteMuseExecAsync(
             string userInput, List<ImageAttachment>? images, string? systemPrompt, CallerIdentity? caller)
         {
-            // Reset any stale cancel from a previous turn before any throwable setup, so a setup
-            // failure this turn isn't misread as a cancel (which would silently drop the user's message).
-            _cancellationRequested = false;
-
             var currentSessionId = ConversationManager.GetSessionIdForCaller(caller);
             var newSession = string.IsNullOrEmpty(currentSessionId);
             var projectRoot = GetProjectPath();
 
             var ctx = new TurnContext { MessageId = $"muse_{Guid.NewGuid():N}", Caller = caller };
-            var tempFiles = new List<string>();
 
-            // Everything that creates temp files runs inside the try so the finally always deletes
-            // them, even if argument parsing or process setup throws.
+            // The prompt and image files live in the run folder, which is deleted with the run.
+            var runDirectory = DetachedCliRun.CreateRunDirectory();
+            DetachedCliRun run;
             try
             {
                 // muse exec has no --system-prompt; fold it into the first prompt of a new session.
@@ -182,22 +264,15 @@ namespace Meta.XR.AI.AgentBridge
 
                 // Pass the prompt via a file, not stdin/argv: muse is a managed launcher whose Windows
                 // sandbox can swallow stdin, and a file also sidesteps argv length/quoting limits.
-                var promptFile = Path.Combine(
-                    Application.temporaryCachePath, $"muse_prompt_{Guid.NewGuid():N}.txt");
+                var promptFile = Path.Combine(runDirectory, PromptFileName);
                 File.WriteAllText(promptFile, promptText, new UTF8Encoding(false));
-                tempFiles.Add(promptFile);
 
-                var imagePaths = WriteImageFiles(images, tempFiles);
+                var imagePaths = WriteImageFiles(images, runDirectory);
 
                 var processStartInfo = new ProcessStartInfo
                 {
                     UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    WorkingDirectory = projectRoot,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8
+                    WorkingDirectory = projectRoot
                 };
 
                 // Windows ships `muse.cmd`, which CreateProcess can't launch directly; ConfigureExecutable
@@ -212,84 +287,107 @@ namespace Meta.XR.AI.AgentBridge
                 }
                 CommandLineArguments.AppendTo(processStartInfo, AdditionalCommandLineArguments);
 
-                using var process = new Process { StartInfo = processStartInfo };
-                lock (_processLock)
-                {
-                    _currentProcess = process;
-                }
-
-                process.OutputDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrEmpty(e.Data))
-                        ProcessOutputLine(e.Data, ctx);
-                };
-                process.ErrorDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrEmpty(e.Data))
-                        Log.Warning($"Muse Code stderr: {e.Data}");
-                };
-
-                process.Start();
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-
-                var timeout = TimeSpan.FromMinutes(ExecutionTimeoutMinutes);
-                var completed = await Task.Run(() => process.WaitForExit((int)timeout.TotalMilliseconds));
-                if (!completed)
-                {
-                    CommandLineArguments.KillProcessTree(process);
-                    // KillProcessTree already did a bounded wait; this off-thread bounded wait is a
-                    // best-effort settle for the killed process and (unlike a bare synchronous
-                    // WaitForExit()) cannot freeze the Editor. It does NOT guarantee the async readers
-                    // have flushed -- the ctx.Closed guard in MapLine is what stops a late delta from
-                    // re-opening the bubble. Swallowed so a drain failure can't mask the TimeoutException.
-                    try { await Task.Run(() => process.WaitForExit(5000)); } catch { }
-                    throw new TimeoutException(
-                        $"Muse Code did not respond within {timeout.TotalMinutes} minutes. " +
-                        "Check your network connection and Muse Code authentication.");
-                }
-
-                // The timed WaitForExit can return before OutputDataReceived has processed the final
-                // run.terminal.* line; the parameterless wait drains those async callbacks (and gives
-                // the memory barrier for reading ctx, which the callbacks write on a pool thread).
-                await Task.Run(() => process.WaitForExit());
-
-                var exitCode = process.ExitCode;
-                Log.Info($"Muse Code exited with code: {exitCode}");
-                if (_cancellationRequested)
-                    return;
-
-                if (ctx.Error != null)
-                    throw new Exception(ctx.Error);
-                // Only treat a nonzero exit as failure when no terminal event already reported success.
-                if (exitCode != 0 && !ctx.SawTerminal)
-                    throw new Exception($"Muse Code exited with code {exitCode}");
+                run = DetachedCliRun.Start(processStartInfo, runDirectory, null, ServiceId, caller?.Id);
             }
-            catch (Exception ex)
+            catch
             {
-                if (_cancellationRequested)
+                DetachedCliRun.DeleteRunDirectory(runDirectory);
+                throw;
+            }
+
+            await FollowRunAsync(run, ctx);
+        }
+
+        /// <summary>Follow a Muse Code run to the end, streaming its output into the conversation.</summary>
+        private async Task FollowRunAsync(DetachedCliRun run, TurnContext ctx)
+        {
+            _currentTurn = ctx;
+            try
+            {
+                var exitCode = await _runs.FollowAsync(
+                    run,
+                    ServiceName,
+                    ctx.Caller?.Id,
+                    (line, monitor) =>
+                    {
+                        TrackToolCalls(line, monitor);
+                        ProcessOutputLine(line, ctx);
+                    },
+                    line => Log.Warning($"Muse Code stderr: {line}"));
+                Log.Info($"Muse Code exited with code: {exitCode?.ToString() ?? "unknown"}");
+                if (run.Record.CancelRequested)
                 {
                     Log.Info("Muse Code run cancelled");
                     return;
                 }
+
+                if (ctx.Error != null)
+                    throw new Exception(ctx.Error);
+                // Only treat a nonzero (or unknown) exit as failure when no terminal event already reported success.
+                if (!ctx.SawTerminal && exitCode == null)
+                    throw new Exception(run.WithStderrDetail("Muse Code stopped before it finished responding"));
+                if (!ctx.SawTerminal && exitCode != 0)
+                    throw new Exception($"Muse Code exited with code {exitCode}");
+            }
+            catch (Exception ex) when (run.Record.CancelRequested)
+            {
+                Log.Info($"Muse Code run cancelled: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
                 Log.Error($"Exception running Muse Code: {ex.Message}");
                 throw;
             }
             finally
             {
                 // Single finalization point: close a streamed-but-never-terminated bubble on any exit
-                // path (timeout/cancel/nonzero-exit). No-op on the success path because a completed/failed
+                // path (stall/cancel/nonzero-exit). No-op on the success path because a completed/failed
                 // emit already set ctx.Closed.
                 FinalizeTurn(ctx, AddAssistantMessage);
-                foreach (var f in tempFiles)
+                if (_currentTurn == ctx)
                 {
-                    try { if (File.Exists(f)) File.Delete(f); }
-                    catch (Exception ex) { Log.Warning($"Failed to delete temp file {f}: {ex.Message}"); }
+                    _currentTurn = null;
                 }
-                lock (_processLock)
+                run.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Track open tool calls from `muse exec --json` task lifecycle events so the stall watchdog waits
+        /// while one runs.
+        /// </summary>
+        /// <remarks>
+        /// Each task ends with exactly one terminal lifecycle event, and background tasks can outlive the
+        /// run's terminal event, so open tasks aren't cleared when the run ends.
+        /// </remarks>
+        internal static void TrackToolCalls(string line, AgentActivityMonitor monitor)
+        {
+            if (line.IndexOf("\"task.lifecycle.", StringComparison.Ordinal) < 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var root = JsonNode.Parse(line);
+                var taskId = root?["payload"]?["task_id"]?.Value<string>() ?? string.Empty;
+                switch (root?["payload_type"]?.Value<string>())
                 {
-                    _currentProcess = null;
+                    case "task.lifecycle.started":
+                        monitor.ToolStarted(taskId);
+                        break;
+                    case "task.lifecycle.completed":
+                    case "task.lifecycle.failed":
+                    case "task.lifecycle.cancelled":
+                    case "task.lifecycle.timed_out":
+                    case "task.lifecycle.rejected":
+                        monitor.ToolFinished(taskId);
+                        break;
                 }
+            }
+            catch (Exception)
+            {
+                // Not a JSON event line.
             }
         }
 
@@ -440,8 +538,8 @@ namespace Meta.XR.AI.AgentBridge
             return args;
         }
 
-        /// <summary>Writes image attachments to temp files, returning their paths (also tracked for cleanup).</summary>
-        private static List<string> WriteImageFiles(List<ImageAttachment>? images, List<string> tempFiles)
+        /// <summary>Writes image attachments to files in <paramref name="directory"/>, returning their paths.</summary>
+        private static List<string> WriteImageFiles(List<ImageAttachment>? images, string directory)
         {
             var paths = new List<string>();
             if (images == null || images.Count == 0)
@@ -462,10 +560,8 @@ namespace Meta.XR.AI.AgentBridge
 
                 try
                 {
-                    var imagePath = Path.Combine(
-                        Application.temporaryCachePath, $"muse_image_{Guid.NewGuid():N}{extension}");
+                    var imagePath = Path.Combine(directory, $"muse_image_{Guid.NewGuid():N}{extension}");
                     File.WriteAllBytes(imagePath, Convert.FromBase64String(image.Data));
-                    tempFiles.Add(imagePath);
                     paths.Add(imagePath);
                 }
                 catch (Exception ex)
@@ -482,8 +578,8 @@ namespace Meta.XR.AI.AgentBridge
             return Directory.GetParent(Application.dataPath)?.FullName ?? Application.dataPath;
         }
 
-        // Reclaim prompt/image temp files orphaned by a crash or editor kill mid-run (the per-turn
-        // finally covers the normal case). Prompt files contain prompt text, so don't leave them.
+        // Reclaim prompt/image files that earlier versions left in the temp cache after a crash or editor
+        // kill mid-run. Prompt files contain prompt text, so don't leave them.
         private static void CleanupOldTempFiles()
         {
             try
@@ -522,28 +618,9 @@ namespace Meta.XR.AI.AgentBridge
         /// <inheritdoc/>
         public override async Task CancelCurrentOperationAsync()
         {
-            Process? processToKill = null;
-            lock (_processLock)
+            if (await _runs.CancelAsync())
             {
-                if (IsProcessRunning(_currentProcess))
-                {
-                    processToKill = _currentProcess;
-                    _cancellationRequested = true;
-                }
-            }
-
-            if (processToKill != null)
-            {
-                try
-                {
-                    Log.Info("Cancelling Muse Code operation");
-                    CommandLineArguments.KillProcessTree(processToKill);
-                    await Task.Run(() => processToKill.WaitForExit(5000));
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning($"Error killing Muse Code process: {ex.Message}");
-                }
+                Log.Info("Cancelled Muse Code operation");
             }
         }
 
@@ -667,19 +744,9 @@ namespace Meta.XR.AI.AgentBridge
             if (_disposed) return;
             if (disposing)
             {
+                _runs.Kill();
                 _executionSemaphore?.Dispose();
                 _validationSemaphore?.Dispose();
-                lock (_processLock)
-                {
-                    try
-                    {
-                        if (IsProcessRunning(_currentProcess))
-                            CommandLineArguments.KillProcessTree(_currentProcess!);
-                        _currentProcess?.Dispose();
-                    }
-                    catch { /* best-effort */ }
-                    _currentProcess = null;
-                }
             }
             _disposed = true;
             base.Dispose(disposing);

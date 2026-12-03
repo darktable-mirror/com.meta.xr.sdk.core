@@ -233,8 +233,10 @@ namespace Meta.XR.RuntimeOptimizer.Editor
         // New fields for enhanced capture monitoring (T240137389 + T240137791)
         // Used for Bottleneck, What If, and Quick Perf captures
         private DateTime captureStartTime = default(DateTime);
+        /// <summary>Capture budget outside of What If, which raises it for the length of its countdown.</summary>
         private const int kDefaultCaptureTimeoutSeconds = 60;
-        private int maxCaptureTimeoutSeconds = kDefaultCaptureTimeoutSeconds; // Maximum capture duration (dynamically adjusted for What If)
+
+        private int maxCaptureTimeoutSeconds = kDefaultCaptureTimeoutSeconds; // dynamically adjusted for What If
         private bool isActivelyCapturing = false;
 
         private bool isUpdatingScriptDefines = false;
@@ -700,6 +702,15 @@ namespace Meta.XR.RuntimeOptimizer.Editor
                 needRepait = true;
             }
 
+            // A capture in flight shows a card with a throbber, and the editor does not repaint
+            // while idle. Without this the card is not drawn until some unrelated event forces a
+            // redraw, measured at 5.5s after the click -- long after the button reads
+            // "Processing..." -- and the throbber then sits on a single frame.
+            if (!string.IsNullOrEmpty(IsCapturingBottlenecks))
+            {
+                Repaint();
+            }
+
             if (isUpdatingScriptDefines)
             {
                 if (!EditorApplication.isCompiling)
@@ -1008,7 +1019,7 @@ namespace Meta.XR.RuntimeOptimizer.Editor
             // Open Manual
             if (GUILayout.Button(Styles.helpButtonContent, EditorStyles.toolbarButton))
             {
-                Application.OpenURL("https://developers.meta.com/horizon/documentation/unity/unity-quest-runtime-optimizer/");
+                Application.OpenURL("https://developers.meta.com/vr/documentation/unity/unity-quest-runtime-optimizer/");
                 RuntimeOptimizerPlugin.SendEvent("help_manual_opened", InsightEventDataStr.ToJsonStr(""));
             }
 
@@ -1485,23 +1496,14 @@ namespace Meta.XR.RuntimeOptimizer.Editor
 
             if (deviceCount == 0 || (GetAppConnectionState() == AppConnectionState.RunningDisconnected))
             {
-                bool headsetLost = deviceCount == 0;
-                RO.Util.DebugLogError(headsetLost
-                    ? $"Device disconnected during capture - DeviceCount: {deviceCount}"
-                    : $"App connection lost during capture - DeviceCount: {deviceCount}");
+                RO.Util.DebugLogError($"Device disconnected during capture - DeviceCount: {deviceCount}");
 
                 // IMMEDIATE UI UPDATE: Set playerConnected to false right away when device is disconnected
                 playerConnected = false;
                 needRepait = true;
 
-                // With the headset still attached, a dropped connection almost always means the app
-                // process died; the capture thread names the cause once it can read the crash log.
-                string failureReason = headsetLost ? "headset_disconnection" : "runtime_service_lost";
-                CancelCurrentCapture(headsetLost
-                    ? "Device disconnected during capture. Please reconnect device and try again."
-                    : "Lost the connection to the app during capture while the headset stayed connected, " +
-                      "so the app most likely stopped or crashed. Relaunch the app and try again.",
-                    failureReason);
+                string failureReason = deviceCount == 0 ? "headset_disconnection" : "runtime_service_lost";
+                CancelCurrentCapture("Device disconnected during capture. Please reconnect device and try again.", failureReason);
             }
         }
 
@@ -1587,11 +1589,7 @@ namespace Meta.XR.RuntimeOptimizer.Editor
             // Reset frozen state if needed
             if (runtimeIsFrozen)
             {
-                // Once the connection is gone there is no app to unfreeze.
-                if (failureReason != "headset_disconnection" && failureReason != "runtime_service_lost")
-                {
-                    SendToServer("unfreeze");
-                }
+                SendToServer("unfreeze");
                 StopHeadlock();
             }
 
@@ -1639,18 +1637,10 @@ namespace Meta.XR.RuntimeOptimizer.Editor
                 ? "the app stopped running during the capture. " + errorMessage
                 : errorMessage;
 
-            // A relaunch is the user pressing Launch, which cancels whatever was in flight by
-            // design. Reporting that as an error puts a red entry in the console for an action
-            // they just took, and it is the single noisiest line in a normal session. Every other
-            // reason here is a genuine failure and stays an error. LaunchApp cancels unconditionally,
-            // so a relaunch with nothing in flight has no capture to report.
             string capturedMessage = "Capture failed [" + failureReason + "]: " + reported;
             if (failureReason == "app_relaunch")
             {
-                if (wasCapturing)
-                {
-                    RO.Util.DebugLogWarning(capturedMessage);
-                }
+                RO.Util.DebugLogWarning(capturedMessage);
             }
             else
             {
@@ -1674,19 +1664,11 @@ namespace Meta.XR.RuntimeOptimizer.Editor
 
                 string eventJson = InsightEventDataStr.ToJsonStr(JsonUtility.ToJson(failureEventData));
                 RuntimeOptimizerPlugin.SendEvent($"capture_failed_{failureReason}", eventJson);
-                RO.Util.DebugLogError($"Capture failed - Reason: {failureReason}, Message: {errorMessage}");
             }
         }
 
         void IssueCaptureInsight(bool freezeCamera = false)
         {
-            // The Analyze button is already disabled during What-If; this covers every other caller.
-            if (isCapturingWhatIf)
-            {
-                RO.Util.DebugLogWarning("Cannot start Bottleneck Analysis: What If analysis is still running.");
-                return;
-            }
-
             string captureMode = freezeCamera ? "captureInsightsFreeze" : "captureInsights";
             DisableProximitySensor();
 
@@ -1961,31 +1943,6 @@ namespace Meta.XR.RuntimeOptimizer.Editor
                 return;
             }
 
-            // The selection window stays usable while a capture runs, so Run can land mid-capture.
-            // What-If and a capture both drive the runtime's GPU trace, so they must not overlap.
-            if (isCapturingWhatIf || isActivelyCapturing || IsCapturingBottlenecks != "")
-            {
-                RO.Util.DebugLogWarning("Cannot start What If analysis: another analysis is still running.");
-                EditorUtility.DisplayDialog(
-                    "Analysis In Progress",
-                    "Cannot start What If analysis while another analysis is running.\n\n" +
-                    "Wait for it to finish, then try again.",
-                    "OK"
-                );
-
-                var busyEventData = new
-                {
-                    reason = "analysis_in_progress",
-                    isCapturingWhatIf = isCapturingWhatIf,
-                    isCapturingBottlenecks = IsCapturingBottlenecks != "",
-                    selectedGameObjectCount = selectedGameObjects.Count,
-                    timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
-                };
-                string busyJson = InsightEventDataStr.ToJsonStr(JsonUtility.ToJson(busyEventData));
-                RuntimeOptimizerPlugin.SendEvent("selective_whatif_blocked_analysis_in_progress", busyJson);
-                return;
-            }
-
             // IMMEDIATE UI FEEDBACK: Set capturing state right away
             isCapturingWhatIf = true;
             isWhatIfGroupMode = runAsGroup;
@@ -2011,7 +1968,6 @@ namespace Meta.XR.RuntimeOptimizer.Editor
 
                 if (client != null && client.Connected)
                 {
-                    CaptureTool.NoteAppGpuTraceStarted();
                     byte[] payload = Encoding.ASCII.GetBytes(message);
                     client.Send(PerformanceDataUtils.RuntimeOptimizerServiceRequestId, payload);
                 }
@@ -2489,6 +2445,7 @@ namespace Meta.XR.RuntimeOptimizer.Editor
             }
             // Update last freeze time
             lastFreezeFrameTime = DateTime.Now;
+            lastQuickPerfWasEmpty = false;
 
             // Initialize freeze frame tracking state
             lock (freezeFrameLock)
@@ -3755,17 +3712,7 @@ namespace Meta.XR.RuntimeOptimizer.Editor
 
             gpuServicePidAtConnect = CaptureTool.GpuServicePid();
             reportedGpuServiceRestart = false;
-
-            // Arming leaves the driver in detailed mode, but the app's own
-            // RuntimeOptimizerService.StartGpuProfiling() stays broken until a render stage
-            // trace has actually run, and it is What If that depends on it. Without this,
-            // Launch -> Freeze -> What If returns no rows and the device logs "StartGpuProfiling
-            // failed to start. Make sure you run adb shell ovrgpuprofiler -e" -- misleading,
-            // because -e had already run and -t had not.
-            //
-            // It has to be here rather than in Init: the trace needs a live app that is
-            // already rendering, and Init runs before the launch.
-            CaptureTool.PrimeRenderStageStream();
+            lastQuickPerfWasEmpty = false;
 
             // Reset launch in progress flag and record completion time for cooldown.
             // lastLaunchTime is set HERE (after ConnectToServer returns) so the 3-second

@@ -48,7 +48,8 @@ namespace Meta.HandReadinessTool.Editor
         // Step indicator total adapts to the chosen path: AI flow has the extra
         // ProjectDescription step, Standard flow does not. The final Confirmation
         // step adds one to both. Recalculated on every SetState() / RenderStepIndicator().
-        private int TotalSteps => _useAI ? 6 : 5;
+        private bool UsesAiSelectedFlow => _checkTypeSelected ? _userChoseAiOnCheckType : _useAI;
+        private int TotalSteps => UsesAiSelectedFlow ? 6 : 5;
 
         private const string PrefKeyState = "HandReadiness_CurrentState";
         private const string PrefKeyIssues = "HandReadiness_Issues";
@@ -58,17 +59,19 @@ namespace Meta.HandReadinessTool.Editor
         // name can't be resolved, so status copy never renders a blank name.
         private const string DefaultAiProviderLabel = "Your AI agent";
 
+        // How long the provider can go without output before the scanning screen says it may be stuck.
+        private static readonly TimeSpan SilenceWarningDelay = TimeSpan.FromMinutes(1);
+
         // Primary scanning-status line during the AI scan. Shared by the full render
         // and the in-place animator update so the two can't drift apart.
         private string AiAnalyzingStatus =>
             $"{_aiProviderLabel} is analyzing your project for device readiness opportunities...";
 
         private ToolState _currentState = ToolState.Welcome;
-        // Default true so the step indicator shows the (longer) AI path on the
-        // Welcome and CheckType screens, before the user has actually picked.
-        // `_checkTypeChosen` flips to true once Next is clicked on CheckType.
+        // Effective scan mode. This can fall back to false after the user chose AI
+        // if no usable provider is available.
         private bool _useAI = true;
-        private bool _checkTypeChosen = false;
+        private bool _checkTypeSelected = false;
         private string _projectDescription = "";
         private VisualElement _contentContainer;
         private VisualElement _stepIndicator;
@@ -96,9 +99,9 @@ namespace Meta.HandReadinessTool.Editor
         // per-tick status animator doesn't re-query AgentBridge each frame.
         private string _aiProviderLabel = DefaultAiProviderLabel;
 
-        // Cross-scan snapshots: kept across the lifetime of a RunScan so the merge
-        // step at the end can carry forward user-marked-complete state and treat
-        // disappeared items as resolved.
+        // Cross-scan snapshots: AI items the AI reports again become pending, while items it
+        // doesn't mention keep the user's mark. Regex items use fresh scanner state, while items
+        // that disappear become resolved.
         private List<IssueData> _priorAiIssues;
         private List<IssueData> _priorRegexIssues;
 
@@ -123,7 +126,20 @@ namespace Meta.HandReadinessTool.Editor
         private bool? _aiSubscanSuccess;
         private string _aiErrorKind;
         private int _aiIssuesResolvedFromPrior;
-        private DateTime _windowOpenedAt;
+        // Stored as ticks because a DateTime field doesn't survive a script reload.
+        private long _windowOpenedAtUtcTicks;
+
+        // Set when scripts start reloading. The reload disables this window and restores it right
+        // after, so OnDisable keeps the session and any in-flight scan for the restored window.
+        private static bool _scriptsReloading;
+
+        [InitializeOnLoadMethod]
+        private static void TrackScriptReloads()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload += () => _scriptsReloading = true;
+            // The restored window picks the scan up again (ResumeAIScanAsync).
+            AgentBridgeManager.AllowResumeAfterReload(new CallerIdentity(HandReadinessConstants.ToolIdentifier));
+        }
 
         // Updating state
         // Update state is tracked via ToolState.Updating
@@ -154,7 +170,10 @@ namespace Meta.HandReadinessTool.Editor
             AgentBridgeSettings.Activated += OnAgentBridgeToggleChanged;
             AgentBridgeSettings.Deactivated += OnAgentBridgeToggleChanged;
 
-            _windowOpenedAt = DateTime.UtcNow;
+            if (_windowOpenedAtUtcTicks == 0)
+            {
+                _windowOpenedAtUtcTicks = DateTime.UtcNow.Ticks;
+            }
 
             // Telemetry — emit `hrt_opened` only on a freshly minted session.
             // If EnsureSessionId returns false, we were just re-entering after a
@@ -171,12 +190,26 @@ namespace Meta.HandReadinessTool.Editor
             }
         }
 
+        private void OnFocus()
+        {
+            // Returning from AI Tools setup is how a user fixes a provider that failed validation.
+            if (_currentState == ToolState.ProjectDescription)
+            {
+                ProjectDescriptionScreen.RecheckFailedProvider();
+            }
+        }
+
         private void OnDisable()
         {
             OVRProjectSetup.ProcessorQueue.OnProcessorCompleted -= OnProcessorCompleted;
             EditorApplication.hierarchyChanged -= OnHierarchyChanged;
             AgentBridgeSettings.Activated -= OnAgentBridgeToggleChanged;
             AgentBridgeSettings.Deactivated -= OnAgentBridgeToggleChanged;
+
+            if (_scriptsReloading)
+            {
+                return;
+            }
 
             // If a scan was in flight when the window went away, close it out as a
             // cancellation so funnel math stays clean.
@@ -197,7 +230,7 @@ namespace Meta.HandReadinessTool.Editor
                 {
                     evt.SetMetadata(
                         TelemetryConstants.AnnotationType.DurationMs,
-                        (long)(DateTime.UtcNow - _windowOpenedAt).TotalMilliseconds);
+                        (DateTime.UtcNow.Ticks - _windowOpenedAtUtcTicks) / TimeSpan.TicksPerMillisecond);
                     evt.SetMetadata(
                         TelemetryConstants.AnnotationType.LastScreen,
                         ScreenNameForState(_currentState));
@@ -300,6 +333,8 @@ namespace Meta.HandReadinessTool.Editor
         private void CreateGUI()
         {
             var root = rootVisualElement;
+            Meta.XR.Editor.UserInterface.RLDSTelemetry.SetScope(
+                root, Meta.XR.Editor.Id.Origins.GuidedSetup, "HandReadinessToolWindow");
 
             // Load RLDS + Hand Readiness stylesheets. Idempotent so domain-reload re-entry of
             // CreateGUI does not accumulate duplicate sheets on root.
@@ -335,6 +370,49 @@ namespace Meta.HandReadinessTool.Editor
             // Render initial state
             UpdateStepIndicator();
             RenderCurrentState();
+
+            ResumeScanAfterReload();
+        }
+
+        /// <summary>
+        /// Continue a scan that was running when scripts reloaded.
+        /// </summary>
+        /// <remarks>
+        /// The AI request keeps running through the reload, so the scan follows it to the end. The
+        /// setup checks are scheduled on the window's old visual tree and don't survive the reload,
+        /// so they start over; they take about a second.
+        /// </remarks>
+        private void ResumeScanAfterReload()
+        {
+            if (_currentState != ToolState.Scanning || _isScanComplete)
+            {
+                return;
+            }
+
+            // The stopwatch doesn't survive the reload, so the reported duration starts here.
+            _scanStopwatch ??= Stopwatch.StartNew();
+
+            if (!_isAIScanInProgress)
+            {
+                _failedTasks = new List<OVRConfigurationTask>();
+                _issues = new List<IssueData>();
+                _scanProgress = 0f;
+                _currentCheckIndex = 0;
+                _isCompilingReport = false;
+                ScheduleChecks(GetHandReadinessTasks(GetCurrentBuildTarget()));
+                return;
+            }
+
+            // Apply needs the setup tasks behind the checks that already finished.
+            var buildTarget = GetCurrentBuildTarget();
+            var failedTaskUids = new HashSet<string>(_issues
+                .Where(i => i.Category == IssueCategory.Automation)
+                .Select(i => i.TaskUid));
+            _failedTasks = GetHandReadinessTasks(buildTarget)
+                .Where(t => failedTaskUids.Contains(t.Uid.ToString()))
+                .ToList();
+
+            _ = ResumeAIScanAsync();
         }
 
         private VisualElement CreateStepIndicator()
@@ -421,7 +499,7 @@ namespace Meta.HandReadinessTool.Editor
             // Step layout differs between AI and Standard flows. Standard skips
             // ProjectDescription, so its Scanning/Results step indices shift down.
             // Confirmation is the terminal step in both flows.
-            if (_useAI)
+            if (UsesAiSelectedFlow)
             {
                 return state switch
                 {
@@ -534,8 +612,8 @@ namespace Meta.HandReadinessTool.Editor
             _aiProviderLabel = GetAiProviderLabel();
 
             _failedTasks = new List<OVRConfigurationTask>();
-            // Snapshot AI + regex items from the previous scan so the merge step at
-            // the end can keep user-marked-complete state and fold in resolved items.
+            // Snapshot prior items so the AI can re-check the ones the user marked complete and
+            // the regex merge can retain only recommendations that disappeared as resolved.
             // Setup-task items don't need this — OVRProjectSetup.IsDone() is the
             // ground truth and we re-evaluate it fresh every scan.
             var prior = _issues ?? new List<IssueData>();
@@ -546,11 +624,7 @@ namespace Meta.HandReadinessTool.Editor
             _isScanComplete = false;
             _currentCheckIndex = 0;
 
-            // Get hand-readiness tasks from OVRProjectSetup
-            var buildTarget = GetCurrentBuildTarget();
-            var allTasks = OVRProjectSetup.GetTasks(buildTarget)
-                .Where(task => HandReadinessSetupTasks.IsHandReadinessTask(task, buildTarget))
-                .ToList();
+            var allTasks = GetHandReadinessTasks(GetCurrentBuildTarget());
 
             // Telemetry — capture scan-intent for both `hrt_scan_started` and the
             // matching `hrt_scan_completed`. Intent comes from the CheckType
@@ -558,7 +632,7 @@ namespace Meta.HandReadinessTool.Editor
             // AgentBridge gate flipping `_useAI=false` doesn't erase what the
             // user originally picked. When CheckType was never visited (e.g.
             // restored state from a prior session), fall back to `_useAI`.
-            bool intendedAi = _checkTypeChosen ? _userChoseAiOnCheckType : _useAI;
+            bool intendedAi = UsesAiSelectedFlow;
             _scanIntendedScanType = intendedAi
                 ? TelemetryConstants.ScanType.Ai
                 : TelemetryConstants.ScanType.Standard;
@@ -591,6 +665,16 @@ namespace Meta.HandReadinessTool.Editor
                 },
                 isEssential: true);
 
+            ScheduleChecks(allTasks);
+        }
+
+        private static List<OVRConfigurationTask> GetHandReadinessTasks(BuildTargetGroup buildTarget) =>
+            OVRProjectSetup.GetTasks(buildTarget)
+                .Where(task => HandReadinessSetupTasks.IsHandReadinessTask(task, buildTarget))
+                .ToList();
+
+        private void ScheduleChecks(List<OVRConfigurationTask> allTasks)
+        {
             if (allTasks.Count == 0)
             {
                 // No hand-readiness config issues, but the AI/regex code scan can still surface
@@ -707,13 +791,14 @@ namespace Meta.HandReadinessTool.Editor
         }
 
         /// <summary>
-        /// Merge AI items across scans. Each fresh suggestion may carry a `PreviousTaskUid`
-        /// pointing back at a prior item; we use that to inherit the user's `IsFixed` state.
-        /// Prior items the AI explicitly flagged in `resolvedFromPrior` are folded in as
-        /// IsFixed=true. Prior items that the AI didn't address at all are carried forward
-        /// as-is — that preserves user mark-complete and avoids silently dropping work.
+        /// Merge AI items across scans. A fresh suggestion whose `PreviousTaskUid` points at a
+        /// prior item means the AI found that issue again in the current code, so it is pending
+        /// even if the user had marked it complete. Prior items the AI explicitly flagged in
+        /// `resolvedFromPrior` are folded in as IsFixed=true. Prior items that the AI didn't
+        /// address at all are carried forward as-is — that preserves user mark-complete and
+        /// avoids silently dropping work.
         /// </summary>
-        private static List<IssueData> MergeAiIssues(
+        internal static List<IssueData> MergeAiIssues(
             List<IssueData> prior,
             List<IssueData> fresh,
             List<string> resolvedFromPrior)
@@ -732,8 +817,7 @@ namespace Meta.HandReadinessTool.Editor
                     && priorByUid.TryGetValue(freshItem.PreviousTaskUid, out var match))
                 {
                     consumedPriorUids.Add(match.TaskUid);
-                    // Inherit prior IsFixed; AI's resolvedFromPrior overrides only upward.
-                    freshItem.IsFixed = match.IsFixed || resolvedSet.Contains(match.TaskUid);
+                    freshItem.IsFixed = resolvedSet.Contains(match.TaskUid);
                 }
                 result.Add(freshItem);
             }
@@ -758,14 +842,11 @@ namespace Meta.HandReadinessTool.Editor
         /// Merge regex items across scans. Stable UID is `hrt-code-scan:{rule}:{file}`
         /// (built by `HandReadinessCodeScanRules`) so matching is exact. Items that disappear
         /// from the fresh scan are treated as resolved (the underlying code no longer
-        /// matches the rule); items still present inherit their prior IsFixed state.
+        /// matches the rule). Items still present use the fresh scanner result so a
+        /// manual completion cannot hide a recommendation that still matches.
         /// </summary>
-        private static List<IssueData> MergeRegexIssues(List<IssueData> prior, List<IssueData> fresh)
+        internal static List<IssueData> MergeRegexIssues(List<IssueData> prior, List<IssueData> fresh)
         {
-            var priorByUid = prior
-                .Where(p => !string.IsNullOrEmpty(p.TaskUid))
-                .GroupBy(p => p.TaskUid)
-                .ToDictionary(g => g.Key, g => g.First());
             var freshUids = new HashSet<string>(fresh
                 .Where(f => !string.IsNullOrEmpty(f.TaskUid))
                 .Select(f => f.TaskUid));
@@ -773,11 +854,6 @@ namespace Meta.HandReadinessTool.Editor
 
             foreach (var freshItem in fresh)
             {
-                if (!string.IsNullOrEmpty(freshItem.TaskUid)
-                    && priorByUid.TryGetValue(freshItem.TaskUid, out var match))
-                {
-                    freshItem.IsFixed = match.IsFixed;
-                }
                 result.Add(freshItem);
             }
 
@@ -1038,7 +1114,7 @@ namespace Meta.HandReadinessTool.Editor
         private void RenderCheckTypeScreen()
         {
             _contentContainer.Add(CheckTypeScreen.Create(
-                initialUseAI: _checkTypeChosen ? _useAI : (bool?)null,
+                initialUseAI: _checkTypeSelected ? _userChoseAiOnCheckType : (bool?)null,
                 onBack: () =>
                 {
                     HandReadinessTelemetry.SendEvent(
@@ -1047,9 +1123,7 @@ namespace Meta.HandReadinessTool.Editor
                 },
                 onNext: useAI =>
                 {
-                    _useAI = useAI;
-                    _userChoseAiOnCheckType = useAI;
-                    _checkTypeChosen = true;
+                    StoreCheckTypeSelection(useAI);
                     HandReadinessTelemetry.SendEvent(
                         TelemetryConstants.FalcoEventName.CheckTypeSelected,
                         evt => evt.SetMetadata(
@@ -1066,7 +1140,6 @@ namespace Meta.HandReadinessTool.Editor
                         RunScan();
                     }
                 },
-                buildAiPrompt: () => KnowledgeLoader.BuildCompletePrompt(includeJsonResponseFormat: false),
                 onHowItWorksToggled: expanded =>
                 {
                     if (expanded)
@@ -1083,10 +1156,37 @@ namespace Meta.HandReadinessTool.Editor
                             TelemetryConstants.FalcoEventName.AiRunItYourselfExpanded);
                     }
                 },
+                onCliCommandCopied: isUpdate =>
+                    SendInstallCommandCopied(isUpdate
+                        ? TelemetryConstants.InstallStepValue.MetaVrCliUpdate
+                        : TelemetryConstants.InstallStepValue.MetaVrCliInstall),
+                onSkillCommandCopied: () =>
+                    SendInstallCommandCopied(TelemetryConstants.InstallStepValue.Skill),
                 onPromptCopied: () =>
                     HandReadinessTelemetry.SendEvent(
-                        TelemetryConstants.FalcoEventName.AiPromptCopied)
+                        TelemetryConstants.FalcoEventName.AiPromptCopied),
+                onSelectionChanged: useAI =>
+                {
+                    // Persist on selection so navigating Back can rebuild this screen
+                    // with the latest card choice, even before Next is pressed.
+                    StoreCheckTypeSelection(useAI);
+                }
             ));
+        }
+
+        private void StoreCheckTypeSelection(bool useAI)
+        {
+            _useAI = useAI;
+            _userChoseAiOnCheckType = useAI;
+            _checkTypeSelected = true;
+            UpdateStepIndicator();
+        }
+
+        private static void SendInstallCommandCopied(string installStep)
+        {
+            HandReadinessTelemetry.SendEvent(
+                TelemetryConstants.FalcoEventName.AiInstallCommandCopied,
+                evt => evt.SetMetadata(TelemetryConstants.AnnotationType.InstallStep, installStep));
         }
 
         private void RenderProjectDescriptionScreen()
@@ -1198,7 +1298,7 @@ namespace Meta.HandReadinessTool.Editor
                     cancelReason: TelemetryConstants.CancelReason.BackClicked);
             }
 
-            SetState(_useAI ? ToolState.ProjectDescription : ToolState.CheckType);
+            SetState(UsesAiSelectedFlow ? ToolState.ProjectDescription : ToolState.CheckType);
         }
 
         private List<ScanPhaseInfo> BuildScanPhases()
@@ -1254,10 +1354,55 @@ namespace Meta.HandReadinessTool.Editor
 
         private async Task StartAIScan()
         {
+            _aiScanStartTime = Time.realtimeSinceStartup;
+            var scanGeneration = BeginAIScanProgress();
+
+            // Build the complete prompt with knowledge. On a re-scan the prior AI
+            // list is appended so the AI can compose `previousId` mappings and a
+            // `resolvedFromPrior` array — see KnowledgeLoader for the contract.
+            var completePrompt = KnowledgeLoader.BuildCompletePrompt(_projectDescription, _priorAiIssues);
+            if (string.IsNullOrEmpty(completePrompt))
+            {
+                var error = "Failed to load AI prompt. Check that Knowledge files exist.";
+                Debug.LogWarning($"[HRT] {error}");
+                FailAIScan(error, TelemetryConstants.ErrorKind.AiKnowledgeMissing, error);
+                return;
+            }
+
+            var caller = new CallerIdentity(HandReadinessConstants.ToolIdentifier);
+            await AwaitAIResponseAsync(scanGeneration, () =>
+            {
+                AgentBridgeAPI.EnsureServiceInitialized();
+                AgentBridgeAPI.ClearConversation(caller);
+                return AgentBridgeAPI.SendPromptAsync(completePrompt, caller);
+            });
+        }
+
+        private async Task ResumeAIScanAsync()
+        {
+            var request = AgentBridgeManager.GetResumedOperation(
+                new CallerIdentity(HandReadinessConstants.ToolIdentifier));
+            var scanGeneration = BeginAIScanProgress();
+            if (request == null)
+            {
+                // Only CLI agents keep running through a reload.
+                var error = "AI analysis was interrupted when Unity reloaded scripts. Run the check again.";
+                Debug.LogWarning($"[HRT] {error}");
+                FailAIScan(error, TelemetryConstants.ErrorKind.AiInterruptedByReload, error);
+                return;
+            }
+
+            await AwaitAIResponseAsync(scanGeneration, () => request);
+        }
+
+        /// <summary>
+        /// Show AI scan progress on the scanning screen and return the new scan generation.
+        /// </summary>
+        private int BeginAIScanProgress()
+        {
             var scanGeneration = ++_aiScanGeneration;
             _lastAIError = null;
             _isAIScanInProgress = true;
-            _aiScanStartTime = Time.realtimeSinceStartup;
             _aiStatusText = "";
             ConversationEventBroker.MessageAdded += OnAIStreamingMessage;
 
@@ -1279,33 +1424,14 @@ namespace Meta.HandReadinessTool.Editor
             }).Every(200);
 
             RenderScanningScreen();
+            return scanGeneration;
+        }
 
-            // Build the complete prompt with knowledge. On a re-scan the prior AI
-            // list is appended so the AI can compose `previousId` mappings and a
-            // `resolvedFromPrior` array — see KnowledgeLoader for the contract.
-            var completePrompt = KnowledgeLoader.BuildCompletePrompt(_projectDescription, _priorAiIssues);
-            if (string.IsNullOrEmpty(completePrompt))
-            {
-                _lastAIError = "Failed to load AI prompt. Check that Knowledge files exist.";
-                Debug.LogWarning($"[HRT] {_lastAIError}");
-                _isAIScanInProgress = false;
-                StopAIProgressTracking();
-                RestorePriorAiOnFailure();
-                _aiSubscanSuccess = false;
-                _aiErrorKind = TelemetryConstants.ErrorKind.AiKnowledgeMissing;
-                _isScanComplete = true;
-                EmitScanCompleted(success: true, errorKind: _aiErrorKind, errorMessage: _lastAIError);
-                RenderCurrentState();
-                return;
-            }
-
-            // Send the prompt to the AI
+        private async Task AwaitAIResponseAsync(int scanGeneration, Func<Task<bool>> sendRequest)
+        {
             try
             {
-                AgentBridgeAPI.EnsureServiceInitialized();
-                AgentBridgeAPI.ClearConversation(new CallerIdentity(HandReadinessConstants.ToolIdentifier));
-
-                var success = await AgentBridgeAPI.SendPromptAsync(completePrompt, new CallerIdentity(HandReadinessConstants.ToolIdentifier));
+                var success = await sendRequest();
 
                 // Dropped if the user left Scanning mid-flight or a newer scan superseded
                 // this one (Back then Next); see OnScanningBack and IsScanStale.
@@ -1320,18 +1446,8 @@ namespace Meta.HandReadinessTool.Editor
                 else
                 {
                     var error = AgentBridgeAPI.GetLastError() ?? "Unknown error";
-                    _lastAIError = $"AI analysis failed: {error}";
-                    Debug.LogError($"[HRT] {_lastAIError}");
-                    _isAIScanInProgress = false;
-                    _aiProgressAnimator?.Pause();
-                    _aiProgressAnimator = null;
-                    StopAIProgressTracking();
-                    RestorePriorAiOnFailure();
-                    _aiSubscanSuccess = false;
-                    _aiErrorKind = TelemetryConstants.ErrorKind.AiSendReturnedFalse;
-                    _isScanComplete = true;
-                    EmitScanCompleted(success: true, errorKind: _aiErrorKind, errorMessage: error);
-                    RenderCurrentState();
+                    Debug.LogError($"[HRT] AI analysis failed: {error}");
+                    FailAIScan($"AI analysis failed: {error}", TelemetryConstants.ErrorKind.AiSendReturnedFalse, error);
                 }
             }
             catch (Exception ex)
@@ -1340,19 +1456,27 @@ namespace Meta.HandReadinessTool.Editor
                 // this one (Back then Next); see OnScanningBack and IsScanStale.
                 if (IsScanStale(scanGeneration)) return;
 
-                _lastAIError = $"Failed to send prompt to AI: {ex.Message}";
-                _isAIScanInProgress = false;
-                _aiProgressAnimator?.Pause();
-                _aiProgressAnimator = null;
-                StopAIProgressTracking();
-                Debug.LogError($"[HRT] {_lastAIError}\n{ex.StackTrace}");
-                RestorePriorAiOnFailure();
-                _aiSubscanSuccess = false;
-                _aiErrorKind = TelemetryConstants.ErrorKind.AiSendThrew;
-                _isScanComplete = true;
-                EmitScanCompleted(success: true, errorKind: _aiErrorKind, errorMessage: ex.Message);
-                RenderCurrentState();
+                Debug.LogError($"[HRT] Failed to send prompt to AI: {ex.Message}\n{ex.StackTrace}");
+                FailAIScan($"Failed to send prompt to AI: {ex.Message}", TelemetryConstants.ErrorKind.AiSendThrew, ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Finish the scan without AI results, keeping the setup-check results and the prior AI items.
+        /// </summary>
+        private void FailAIScan(string error, string errorKind, string telemetryMessage)
+        {
+            _lastAIError = error;
+            _isAIScanInProgress = false;
+            _aiProgressAnimator?.Pause();
+            _aiProgressAnimator = null;
+            StopAIProgressTracking();
+            RestorePriorAiOnFailure();
+            _aiSubscanSuccess = false;
+            _aiErrorKind = errorKind;
+            _isScanComplete = true;
+            EmitScanCompleted(success: false, errorKind: errorKind, errorMessage: telemetryMessage);
+            RenderCurrentState();
         }
 
         /// <summary>
@@ -1405,7 +1529,7 @@ namespace Meta.HandReadinessTool.Editor
                     _isScanComplete = true;
                     _aiSubscanSuccess = false;
                     _aiErrorKind = TelemetryConstants.ErrorKind.AiNoAssistantMessage;
-                    EmitScanCompleted(success: true, errorKind: _aiErrorKind, errorMessage: _lastAIError);
+                    EmitScanCompleted(success: false, errorKind: _aiErrorKind, errorMessage: _lastAIError);
                     RenderCurrentState();
                     return;
                 }
@@ -1447,7 +1571,7 @@ namespace Meta.HandReadinessTool.Editor
                     _isScanComplete = true;
                     _aiSubscanSuccess = false;
                     _aiErrorKind = TelemetryConstants.ErrorKind.AiResponseEmpty;
-                    EmitScanCompleted(success: true, errorKind: _aiErrorKind, errorMessage: _lastAIError);
+                    EmitScanCompleted(success: false, errorKind: _aiErrorKind, errorMessage: _lastAIError);
                     RenderCurrentState();
                     return;
                 }
@@ -1455,10 +1579,20 @@ namespace Meta.HandReadinessTool.Editor
                 var parseResult = AIResponseParser.Parse(lastResponse);
                 if (!parseResult.Success)
                 {
-                    Debug.LogWarning($"[HRT] Failed to parse AI response: {parseResult.ErrorMessage}");
+                    _lastAIError = $"AI analysis failed: {parseResult.ErrorMessage}";
+                    Debug.LogWarning($"[HRT] {_lastAIError}");
                     RestorePriorAiOnFailure();
+                    _isCompilingReport = false;
+                    _scanProgress = 1f;
+                    _isScanComplete = true;
                     _aiSubscanSuccess = false;
                     _aiErrorKind = TelemetryConstants.ErrorKind.AiParseFailed;
+                    EmitScanCompleted(
+                        success: false,
+                        errorKind: _aiErrorKind,
+                        errorMessage: parseResult.ErrorMessage);
+                    RenderCurrentState();
+                    return;
                 }
                 else
                 {
@@ -1500,7 +1634,7 @@ namespace Meta.HandReadinessTool.Editor
                 _aiSubscanSuccess = false;
                 _aiErrorKind = TelemetryConstants.ErrorKind.Unknown;
                 _isScanComplete = true;
-                EmitScanCompleted(success: true, errorKind: _aiErrorKind, errorMessage: ex.Message);
+                EmitScanCompleted(success: false, errorKind: _aiErrorKind, errorMessage: ex.Message);
                 RenderCurrentState();
             }
         }
@@ -1523,34 +1657,10 @@ namespace Meta.HandReadinessTool.Editor
                 {
                     var hrtCaller = new CallerIdentity(HandReadinessConstants.ToolIdentifier);
                     var rawResume = AgentBridgeAPI.GetResumeCommandForCaller(hrtCaller);
-                    if (!string.IsNullOrEmpty(rawResume))
-                    {
-                        // Reduce the CLI to its bare command name (drop the absolute path):
-                        // split at the first flag so a path containing spaces stays intact, and
-                        // strip surrounding quotes so GetFileName doesn't keep a trailing ".
-                        int flagIdx = rawResume.IndexOf(" --", StringComparison.Ordinal);
-                        var bareResume = flagIdx > 0
-                            ? System.IO.Path.GetFileName(rawResume.Substring(0, flagIdx).Trim().Trim('"')) + rawResume.Substring(flagIdx)
-                            : rawResume;
-
-                        var projectRoot = System.IO.Path.GetDirectoryName(Application.dataPath)?.Replace('\\', '/');
-                        if (string.IsNullOrEmpty(projectRoot))
-                        {
-                            aiResumeCommand = bareResume;
-                        }
-                        else
-                        {
-                            // Prepend `cd` so the session resumes in the project dir. POSIX shells chain
-                            // with `&&`; Windows PowerShell (the Win10/11 default, and it rejects `&&`)
-                            // chains with `;` and its Set-Location switches drives. Single-quote the path
-                            // so shell metacharacters ($, `, ") in it stay literal.
-                            bool isWindows = Application.platform == RuntimePlatform.WindowsEditor;
-                            var quotedRoot = isWindows
-                                ? "'" + projectRoot.Replace("'", "''") + "'"
-                                : "'" + projectRoot.Replace("'", "'\\''") + "'";
-                            aiResumeCommand = $"cd {quotedRoot} {(isWindows ? ";" : "&&")} {bareResume}";
-                        }
-                    }
+                    aiResumeCommand = FormatResumeCommand(
+                        rawResume,
+                        System.IO.Path.GetDirectoryName(Application.dataPath),
+                        Application.platform == RuntimePlatform.WindowsEditor);
                 }
                 catch (Exception ex)
                 {
@@ -1615,6 +1725,45 @@ namespace Meta.HandReadinessTool.Editor
                     HandReadinessTelemetry.SendEvent(
                         TelemetryConstants.FalcoEventName.AiSessionResumeCopied)
             ));
+        }
+
+        internal static string FormatResumeCommand(string rawResume, string projectRoot, bool isWindows)
+        {
+            if (string.IsNullOrEmpty(rawResume))
+            {
+                return null;
+            }
+
+            // Reduce the CLI to its bare command name (drop the absolute path):
+            // split at the first flag so a path containing spaces stays intact, and
+            // strip surrounding quotes so GetFileName doesn't keep a trailing quote.
+            int flagIdx = rawResume.IndexOf(" --", StringComparison.Ordinal);
+            var bareResume = rawResume;
+            if (flagIdx > 0)
+            {
+                var executable = rawResume.Substring(0, flagIdx).Trim().Trim('"');
+                int separatorIndex = executable.LastIndexOfAny(new[] { '/', '\\' });
+                if (separatorIndex >= 0)
+                {
+                    executable = executable.Substring(separatorIndex + 1);
+                }
+                bareResume = executable + rawResume.Substring(flagIdx);
+            }
+
+            if (string.IsNullOrEmpty(projectRoot))
+            {
+                return bareResume;
+            }
+
+            if (isWindows)
+            {
+                // `pushd` changes drives and supports UNC paths in cmd.exe; PowerShell
+                // aliases it to Push-Location. A newline works as a separator in both.
+                return $"pushd \"{projectRoot}\"{Environment.NewLine}{bareResume}";
+            }
+
+            var quotedRoot = "'" + projectRoot.Replace("'", "'\\''") + "'";
+            return $"cd {quotedRoot} && {bareResume}";
         }
 
         private void RenderConfirmationScreen()
@@ -1902,6 +2051,11 @@ namespace Meta.HandReadinessTool.Editor
 
         private void OnExportReport()
         {
+            if (_issues == null || _issues.Count == 0)
+            {
+                return;
+            }
+
             var path = EditorUtility.SaveFilePanel(
                 "Export Device Readiness Report",
                 "",
@@ -1928,14 +2082,6 @@ namespace Meta.HandReadinessTool.Editor
             sb.AppendLine();
             sb.AppendLine($"**Generated:** {System.DateTime.Now:yyyy-MM-dd HH:mm}");
             sb.AppendLine();
-
-            if (_issues == null || _issues.Count == 0)
-            {
-                sb.AppendLine("No issues found. Your project is ready!");
-                System.IO.File.WriteAllText(path, sb.ToString());
-                EditorUtility.DisplayDialog("Export Complete", $"Report saved to:\n{path}", "OK");
-                return;
-            }
 
             // Summary
             int manualCount = _issues.Count(i => !i.IsFixed && i.Category == IssueCategory.Manual);
@@ -2018,7 +2164,9 @@ namespace Meta.HandReadinessTool.Editor
             try
             {
                 System.IO.File.WriteAllText(path, sb.ToString());
-                EditorUtility.DisplayDialog("Export Complete", $"Report saved to:\n{path}", "OK");
+                // Not EditorUtility.DisplayDialog: on macOS it always shows a caution icon,
+                // which reads as a failure on a successful export.
+                ShowNotification(new GUIContent($"Report saved to {System.IO.Path.GetFileName(path)}"));
                 int unfixed = _issues?.Count(i => !i.IsFixed) ?? 0;
                 int total = _issues?.Count ?? 0;
                 HandReadinessTelemetry.SendEvent(
@@ -2167,16 +2315,37 @@ namespace Meta.HandReadinessTool.Editor
 
         private string FormatAIElapsedTime()
         {
-            var elapsed = Time.realtimeSinceStartup - _aiScanStartTime;
-            var mins = (int)(elapsed / 60);
-            var secs = (int)(elapsed % 60);
-            return mins > 0 ? $"Elapsed: {mins}m {secs:D2}s" : $"Elapsed: {secs}s";
+            return $"Elapsed: {FormatDuration(Time.realtimeSinceStartup - _aiScanStartTime)}";
+        }
+
+        private static string FormatDuration(double seconds)
+        {
+            var mins = (int)(seconds / 60);
+            var secs = (int)(seconds % 60);
+            return mins > 0 ? $"{mins}m {secs:D2}s" : $"{secs}s";
         }
 
         private string BuildAiActivityLine()
         {
             var activity = !string.IsNullOrEmpty(_aiStatusText) ? _aiStatusText : "Starting...";
-            return $"{activity} · {FormatAIElapsedTime()}";
+            var line = $"{activity} · {FormatAIElapsedTime()}";
+            var silenceWarning = BuildSilenceWarning();
+            return silenceWarning == null ? line : $"{line}\n{silenceWarning}";
+        }
+
+        // Only a notice: the scan keeps running, so a slow provider can still finish, and the user decides
+        // whether to stop it.
+        private string BuildSilenceWarning()
+        {
+            var silence = AgentActivityMonitor.GetSilence(HandReadinessConstants.ToolIdentifier, out var sinceResume);
+            if (silence == null || silence.Value < SilenceWarningDelay)
+            {
+                return null;
+            }
+            var provider = _aiProviderLabel == DefaultAiProviderLabel ? "your AI agent" : _aiProviderLabel;
+            var since = sinceResume ? " since Unity resumed" : "";
+            return $"No response from {provider} for {FormatDuration(silence.Value.TotalSeconds)}{since}. " +
+                "It may be stuck; press Back to stop.";
         }
 
         // "12.3k tokens used. " prefix for the results-page resume banner, shown when the

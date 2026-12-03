@@ -31,6 +31,7 @@ namespace Meta.XR.Editor
             public const string InstallCompleted = "ats_install_completed";
             public const string AutoSetupCompleted = "ats_auto_setup_completed";
             public const string VerifyCompleted = "ats_verify_completed";
+            public const string SkillsCatalogLoaded = "ats_skills_catalog_loaded";
         }
 
         internal static class AnnotationType
@@ -59,6 +60,9 @@ namespace Meta.XR.Editor
             public const string AgenticOk = "agentic_ok";
             public const string Subject = "subject";
             public const string ProviderId = "provider_id";
+            public const string SkillCount = "skill_count";
+            public const string AttemptedSkillCount = "attempted_skill_count";
+            public const string SkillIds = "skill_ids";
         }
 
         internal static class StepStateName
@@ -91,6 +95,9 @@ namespace Meta.XR.Editor
             public const string BridgeUnreachable = "bridge_unreachable";
             public const string AgenticUnreachable = "agentic_unreachable";
             public const string ProxyInstallFailed = "proxy_install_failed";
+            public const string SkillsInstallFailed = "skills_install_failed";
+            public const string SkillsInstallPartial = "skills_install_partial";
+            public const string SkillsCatalogLoadFailed = "skills_catalog_load_failed";
             public const string Cancelled = "cancelled";
             public const string Unknown = "unknown";
         }
@@ -100,7 +107,8 @@ namespace Meta.XR.Editor
             public const string Bridge = "bridge";
             public const string Proxy = "proxy";
             public const string Providers = "providers";
+            public const string Skills = "skills";
+            public const string GitHubSkills = "github_skills";
         }
     }
 }
-

@@ -461,10 +461,20 @@ namespace Meta.XR.Editor.UserInterface.RLDS
             public const string Container = "rlds-code-block-view";
             public const string Header = "rlds-code-block-view__header";
             public const string Language = "rlds-code-block-view__language";
+            public const string Body = "rlds-code-block-view__body";
             public const string Scroll = "rlds-code-block-view__scroll";
             public const string Code = "rlds-code-block-view__code";
             public const string Copy = "rlds-code-block-view__copy";
-            public const string Copied = "rlds-code-block-view__copy--copied";
+        }
+
+        /// <summary>
+        /// CopyButton component CSS class names.
+        /// </summary>
+        public static class CopyButton
+        {
+            public const string Root = "rlds-copy-button";
+            public const string IconOnly = "rlds-copy-button--icon-only";
+            public const string Copied = "rlds-copy-button--copied";
         }
 
         /// <summary>

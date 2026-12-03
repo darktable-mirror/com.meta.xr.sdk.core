@@ -23,6 +23,7 @@ using UnityEngine;
 using UnityEngine.UIElements;
 using Meta.XR.Editor.UserInterface.RLDS;
 using ActionLinkDescription = Meta.XR.Editor.UserInterface.ActionLinkDescription;
+using Origins = Meta.XR.Editor.Id.Origins;
 using RLDSButton = Meta.XR.Editor.UserInterface.RLDS.Button;
 
 namespace Meta.HandReadinessTool.Editor.UI
@@ -144,6 +145,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                         // Stable telemetry id: the label above is remotely tunable, so the
                         // click event must not be identified by label text.
                         Id = "hrt-confirmation-open-fov-setting",
+                        Origin = Origins.GuidedSetup,
                     },
                     RLDSConstants.ButtonVariant.Secondary,
                     RLDSConstants.ButtonSize.Small).Build();
@@ -257,7 +259,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                 "icon_hand_tracking",
                 HandReadinessScreenContentProvider.Get(
                     "confirmation.step1",
-                    "You've addressed the current readiness recommendations for the next generation of Meta XR devices."),
+                    "You've addressed the current readiness recommendations for Meta VR Glasses."),
                 addBottomMargin: true);
             AddBullet(
                 section,

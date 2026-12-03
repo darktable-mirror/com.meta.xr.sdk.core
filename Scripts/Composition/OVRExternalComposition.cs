@@ -609,6 +609,7 @@ public class OVRMRAudioFilter : MonoBehaviour
 {
     private bool running = false;
 
+    [NonSerialized]
     public OVRExternalComposition composition;
 
     void Start()

@@ -963,7 +963,7 @@ public class OVRManagerEditor : Editor
         bool enableDynamicResolution = manager.enableDynamicResolution && dynamicResolutionAvailable;
 
         EditorGUI.BeginDisabledGroup(!dynamicResolutionAvailable);
-        OVREditorUtil.SetupBoolField(target, "Enable Dynamic Resolution", ref enableDynamicResolution, ref modified, "https://developers.meta.com/horizon/documentation/unity/dynamic-resolution-unity");
+        OVREditorUtil.SetupBoolField(target, "Enable Dynamic Resolution", ref enableDynamicResolution, ref modified, "https://developers.meta.com/vr/documentation/unity/dynamic-resolution-unity");
         manager.enableDynamicResolution = enableDynamicResolution;
         if (manager.enableDynamicResolution)
         {
@@ -1049,7 +1049,7 @@ public class OVRManagerEditor : Editor
         OVREditorUtil.SetupPopupField(target, new GUIContent("Core Metric Reporting",
             "When enabled for a target, all core metrics will be sent to OVR Metrics Tool and may be recorded if the recording functionality is enabled."), ref value, metricsOptions,
             ref modified);
-        OVREditorUtil.DisplayDocLink("https://developers.meta.com/horizon/documentation/unity/ts-ovrmetricstool");
+        OVREditorUtil.DisplayDocLink("https://developers.meta.com/vr/documentation/unity/ts-ovrmetricstool");
         EditorGUILayout.EndHorizontal();
 
         manager.enableCoreMetricsDevelopment = value > 0;

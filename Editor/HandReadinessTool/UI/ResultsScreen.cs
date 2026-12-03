@@ -27,6 +27,7 @@ using UnityEngine.UIElements;
 using Meta.XR.Editor.UserInterface.RLDS;
 using RLDSButton = Meta.XR.Editor.UserInterface.RLDS.Button;
 using ActionLinkDescription = Meta.XR.Editor.UserInterface.ActionLinkDescription;
+using Origins = Meta.XR.Editor.Id.Origins;
 
 namespace Meta.HandReadinessTool.Editor.UI
 {
@@ -137,7 +138,8 @@ namespace Meta.HandReadinessTool.Editor.UI
             }
 
             // Footer
-            container.Add(CreateFooter(onExport, onCheckReadiness, onReanalyze, allComplete));
+            container.Add(CreateFooter(
+                onExport, onCheckReadiness, onReanalyze, allComplete, totalCount > 0));
 
             return container;
         }
@@ -172,6 +174,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                                 ? "Apply all automated fixes"
                                 : "Mark all as completed"),
                             Action = action,
+                            Origin = Origins.GuidedSetup,
                         },
                         RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.Small)
                     {
@@ -197,7 +200,10 @@ namespace Meta.HandReadinessTool.Editor.UI
                 ? HandReadinessScreenContentProvider.Get(
                     "results.empty",
                     "Your project is ready — no device readiness recommendations found.")
-                : $"Resolve these {(allComplete ? totalCount : unfixedCount)} recommendations to get your project ready for the next generation of Meta XR devices";
+                : HandReadinessScreenContentProvider.Get(
+                    "results.subtitle",
+                    "Resolve these {count} recommendations to get your project ready for Meta VR Glasses")
+                    .Replace("{count}", (allComplete ? totalCount : unfixedCount).ToString());
             var subtitle = new Label(subtitleText);
             subtitle.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
             subtitle.style.marginBottom = RLDSConstants.Spacing.SizeXS;
@@ -498,7 +504,12 @@ namespace Meta.HandReadinessTool.Editor.UI
             if (issue.IsFixed)
             {
                 var fixedBtn = new RLDSButton(
-                    new ActionLinkDescription { Content = new GUIContent(buttonText), Action = () => { } },
+                    new ActionLinkDescription
+                    {
+                        Content = new GUIContent(buttonText),
+                        Action = () => { },
+                        Origin = Origins.GuidedSetup,
+                    },
                     RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.XSmall)
                 {
                     Disable = true,
@@ -521,6 +532,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                         else
                             onViewDetails?.Invoke(issue);
                     },
+                    Origin = Origins.GuidedSetup,
                 },
                 RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.XSmall).Build();
             actionBtn.style.marginRight = 0;
@@ -535,6 +547,7 @@ namespace Meta.HandReadinessTool.Editor.UI
                     Content = new GUIContent("⋮"),
                     Action = () => ShowContextMenu(overflowEl, BuildOverflowItems(
                         issue, onViewDetails, onCopyToClipboard, onMarkComplete)),
+                    Origin = Origins.GuidedSetup,
                 },
                 RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.XSmall).Build();
             overflowEl.style.minWidth = OverflowButtonSize;
@@ -638,7 +651,8 @@ namespace Meta.HandReadinessTool.Editor.UI
         // ----------------------------------------------------------------
 
         private static VisualElement CreateFooter(
-            Action onExport, Action onCheckReadiness, Action onReanalyze, bool allComplete)
+            Action onExport, Action onCheckReadiness, Action onReanalyze,
+            bool allComplete, bool hasRecommendations)
         {
             var footer = new VisualElement();
             // Pin the footer so a tall table can't shrink it and clip the action buttons; the
@@ -687,10 +701,16 @@ namespace Meta.HandReadinessTool.Editor.UI
             rightSection.style.alignItems = Align.Center;
 
             var exportBtn = new RLDSButton(
-                new ActionLinkDescription { Content = new GUIContent("Export as Markdown"), Action = onExport },
+                new ActionLinkDescription
+                {
+                    Content = new GUIContent("Export as Markdown"),
+                    Action = onExport,
+                    Origin = Origins.GuidedSetup,
+                },
                 RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.Large)
             {
                 LeftIcon = HandReadinessIcons.Export,
+                Disable = !hasRecommendations,
             }.Build();
             exportBtn.style.marginRight = RLDSConstants.Spacing.SizeSM;
             rightSection.Add(exportBtn);
@@ -702,13 +722,23 @@ namespace Meta.HandReadinessTool.Editor.UI
             if (allComplete)
             {
                 checkBtn = new RLDSButton(
-                    new ActionLinkDescription { Content = new GUIContent("Confirm readiness"), Action = onCheckReadiness },
+                    new ActionLinkDescription
+                    {
+                        Content = new GUIContent("Confirm readiness"),
+                        Action = onCheckReadiness,
+                        Origin = Origins.GuidedSetup,
+                    },
                     RLDSConstants.ButtonVariant.Primary, RLDSConstants.ButtonSize.Large).Build();
             }
             else
             {
                 checkBtn = new RLDSButton(
-                    new ActionLinkDescription { Content = new GUIContent("Check readiness"), Action = onCheckReadiness },
+                    new ActionLinkDescription
+                    {
+                        Content = new GUIContent("Check readiness"),
+                        Action = onCheckReadiness,
+                        Origin = Origins.GuidedSetup,
+                    },
                     RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.Large)
                 {
                     LeftIcon = HandReadinessIcons.CheckReadiness,
@@ -740,7 +770,6 @@ namespace Meta.HandReadinessTool.Editor.UI
                 "your session is saved.");
             descLabel.AddToClassList(RLDSConstants.Typography.Meta);
             descLabel.AddToClassList(HandReadinessStyles.ResumeBanner.Description);
-            descLabel.style.whiteSpace = WhiteSpace.Normal;
             row.Add(descLabel);
 
             row.Add(CreateResumeCopyButton(resumeCommand, onCopied));
@@ -751,35 +780,17 @@ namespace Meta.HandReadinessTool.Editor.UI
 
         private static VisualElement CreateResumeCopyButton(string command, Action onCopied)
         {
-            UnityEngine.UIElements.Button button = null;
-            UnityEngine.UIElements.IVisualElementScheduledItem resetItem = null;
-            var action = new ActionLinkDescription
-            {
-                Content = new GUIContent(command),
-                Action = () =>
-                {
-                    EditorGUIUtility.systemCopyBuffer = command;
-                    onCopied?.Invoke();
-                    ShowResumeCopied(button, true);
-                    // Cancel any pending reset so a rapid re-click doesn't revert early.
-                    resetItem?.Pause();
-                    resetItem = button.schedule.Execute(() =>
-                    {
-                        if (button.panel == null)
-                        {
-                            return;
-                        }
-                        ShowResumeCopied(button, false);
-                    }).StartingIn(1500);
-                },
-            };
-            button = (UnityEngine.UIElements.Button)new RLDSButton(
-                action, RLDSConstants.ButtonVariant.Secondary, RLDSConstants.ButtonSize.XSmall)
-            {
-                LeftIcon = HandReadinessIcons.Copy,
-            }.Build();
+            var displayCommand = command
+                .Replace("\r\n", " ↵ ")
+                .Replace("\n", " ↵ ")
+                .Replace("\r", " ↵ ");
+            var button = new CopyButton(
+                "hrt-resume-command",
+                () => command,
+                label: displayCommand,
+                tooltip: command,
+                onCopied: onCopied).Build();
             button.AddToClassList(HandReadinessStyles.ResumeBanner.Copy);
-            button.tooltip = command;
             var cmdLabel = button.Q<Label>();
             if (cmdLabel != null)
             {
@@ -791,25 +802,6 @@ namespace Meta.HandReadinessTool.Editor.UI
                 cmdLabel.style.textOverflow = TextOverflow.Ellipsis;
             }
             return button;
-        }
-
-        // Sets the copy button's copied (green check) or idle (copy icon) visual.
-        private static void ShowResumeCopied(UnityEngine.UIElements.Button button, bool copied)
-        {
-            if (button == null)
-            {
-                return;
-            }
-            var iconEl = button.Q(className: RLDSConstants.Button.IconLeft);
-            if (iconEl == null)
-            {
-                return;
-            }
-            button.EnableInClassList(HandReadinessStyles.ResumeBanner.CopyCopied, copied);
-            var icon = copied
-                ? Meta.XR.Editor.UserInterface.Styles.Contents.CheckMaskIcon
-                : HandReadinessIcons.Copy;
-            icon.RegisterToImageLoaded(tex => iconEl.style.backgroundImage = tex as Texture2D);
         }
     }
 
@@ -850,7 +842,7 @@ namespace Meta.HandReadinessTool.Editor.UI
 
         // Cross-scan persistence: when the AI maps this fresh recommendation to one
         // from the previous scan, this carries the old TaskUid. The merge step uses
-        // it to inherit the user's prior IsFixed state.
+        // it to reconcile the prior item with the fresh finding.
         public string PreviousTaskUid;
 
         // AI suggestion-specific fields

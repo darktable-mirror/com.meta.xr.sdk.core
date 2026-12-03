@@ -54,6 +54,14 @@ namespace Meta.XR
             _registered = true;
         }
 
+        // Each XR session's Meta XR Operator layer starts with no Unity tools, but without a domain reload this flag
+        // would still hold the last session's value, and RegisterAll would skip every session after the first.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetRegistration()
+        {
+            _registered = false;
+        }
+
         private static void RegisterGetSceneRootObjects()
         {
             MetaXROperatorExternalTool.RegisterAgenticTool(

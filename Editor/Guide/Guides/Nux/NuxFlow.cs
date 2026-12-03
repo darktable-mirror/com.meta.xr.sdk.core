@@ -117,6 +117,7 @@ namespace Meta.XR.Guides.Editor.Nux
                 ShowDontShowAgainOption = false,
                 ShowAsUtility = true,
                 UseUIToolkit = true,
+                DismissOnClose = true,
                 MinWindowWidth = NuxSettings.WindowWidth,
                 MaxWindowWidth = NuxSettings.WindowWidth,
                 MinWindowHeight = NuxSettings.WindowHeight,
@@ -617,7 +618,7 @@ namespace Meta.XR.Guides.Editor.Nux
             SelectedSkillLevel.SetValue(null);
             SelectedRole.SetValue(null);
             NuxCompleted.SetValue(false);
-            _window?.DontShowAgain.SetValue(false);
+            ClearDismissed();
             _currentStepIndex.SetValue(0);
         }
 

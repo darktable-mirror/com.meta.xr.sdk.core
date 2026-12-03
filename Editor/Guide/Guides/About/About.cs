@@ -44,7 +44,7 @@ namespace Meta.XR.Guides.Editor.About
         public static int? Version => _version ??= PackageList.ComputePackageVersion(PackageName);
 
         private static Onboarding _onboarding;
-        private static Onboarding Onboarding => _onboarding ??= new Onboarding();
+        internal static Onboarding Onboarding => _onboarding ??= new Onboarding();
 
         private static int? _latestVersion;
         public static int? LatestVersion => _latestVersion ??= PackageList.ComputeLatestPackageVersion(PackageName);
@@ -79,9 +79,6 @@ namespace Meta.XR.Guides.Editor.About
             get => int.TryParse(EditorUserSettings.GetConfigValue(LastSeenVersionKey), out var version) ? version : 0;
             set => EditorUserSettings.SetConfigValue(LastSeenVersionKey, value.ToString());
         }
-
-        // Set by the removed "Show this window on launch" toggle.
-        private const string LegacyShowOnLaunchKey = "Welcome.ShowOnLaunch";
 
         static About()
         {
@@ -120,8 +117,6 @@ namespace Meta.XR.Guides.Editor.About
             {
                 return;
             }
-
-            MigrateLegacyShowOnLaunch(installedVersion.Value);
 
             if (installedVersion.Value < LastSeenVersion)
             {
@@ -162,25 +157,7 @@ namespace Meta.XR.Guides.Editor.About
             }
 
             LastSeenVersion = _showOnLaunchVersion;
-            ShowGuide(Origins.Self, forceShow: true);
-        }
-
-        // A project that turned the toggle off starts at the installed version, so the first launch
-        // with the new gating doesn't show it the window it opted out of.
-        private static void MigrateLegacyShowOnLaunch(int installedVersion)
-        {
-            var legacyValue = EditorUserSettings.GetConfigValue(LegacyShowOnLaunchKey);
-            if (legacyValue == null)
-            {
-                return;
-            }
-
-            if (legacyValue == "false" && EditorUserSettings.GetConfigValue(LastSeenVersionKey) == null)
-            {
-                LastSeenVersion = installedVersion;
-            }
-
-            EditorUserSettings.SetConfigValue(LegacyShowOnLaunchKey, null);
+            ShowGuide(Origins.Self, forceShow: true, isAutomaticLaunch: true);
         }
 
         private const string NuxRampUpKey = "nux_flow";
@@ -189,11 +166,15 @@ namespace Meta.XR.Guides.Editor.About
         // persisting completion, so turning this off again restores the wizard for those users.
         private const string NuxSkipOnboardingRampUpKey = "nux_skip_onboarding";
 
-        private static void ShowGuide(Origins origin, bool forceShow = false)
+        private static void ShowGuide(Origins origin, bool forceShow = false, bool isAutomaticLaunch = false)
         {
+            // On the automatic upgrade show, a guide the developer already closed or finished is not
+            // reopened; Welcome is shown instead. The menu entry points still open the guide.
             if (FeatureRampUpManager.GetRemoteKeysResult(NuxRampUpKey))
             {
-                if (NuxFlow.IsNuxCompleted || FeatureRampUpManager.GetRemoteKeysResult(NuxSkipOnboardingRampUpKey))
+                if (NuxFlow.IsNuxCompleted
+                    || FeatureRampUpManager.GetRemoteKeysResult(NuxSkipOnboardingRampUpKey)
+                    || (isAutomaticLaunch && NuxFlow.Instance.IsDismissed))
                 {
                     WelcomeWindow.Show(origin);
                 }
@@ -201,6 +182,12 @@ namespace Meta.XR.Guides.Editor.About
                 {
                     NuxFlow.Instance.ShowNux(origin, forceShow);
                 }
+            }
+            // Onboarding has no separate completed flag: reaching its last page also sets
+            // DontShowAgain, so IsDismissed covers both finished and closed.
+            else if (isAutomaticLaunch && Onboarding.IsDismissed)
+            {
+                WelcomeWindow.Show(origin);
             }
             else
             {

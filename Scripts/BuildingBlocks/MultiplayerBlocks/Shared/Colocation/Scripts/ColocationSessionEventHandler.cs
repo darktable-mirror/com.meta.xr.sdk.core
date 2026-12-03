@@ -37,7 +37,7 @@ namespace Meta.XR.MultiplayerBlocks.Shared
     /// As guest: upon session discovered, we query the shared anchor from group and align camera with it
     /// Both scenarios will report colocation ready to the <see cref="ColocationController.ColocationReadyCallbacks"/>.
     ///
-    /// For more information about the group-based Shared Spatial Anchors, checkout the [official documentation](https://developers.meta.com/horizon/documentation/unity/unity-shared-spatial-anchors/#understanding-group-based-vs-user-based-spatial-anchor-sharing-and-loading)
+    /// For more information about the group-based Shared Spatial Anchors, checkout the [official documentation](https://developers.meta.com/vr/documentation/unity/unity-shared-spatial-anchors/#understanding-group-based-vs-user-based-spatial-anchor-sharing-and-loading)
     /// </summary>
     public class ColocationSessionEventHandler : MonoBehaviour
     {

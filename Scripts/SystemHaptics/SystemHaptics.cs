@@ -44,7 +44,7 @@ using static OVRInput;
 /// If the pattern is not found in the cache, a warning is logged.
 ///
 /// To customize and play back haptic events, please refer to <a href="https://developer.oculus.com/resources/haptics-overview/">
-/// Meta Haptics Studio</a> and the <a href="https://developers.meta.com/horizon/documentation/unity/unity-haptics-sdk/">
+/// Meta Haptics Studio</a> and the <a href="https://developers.meta.com/vr/documentation/unity/unity-haptics-sdk/">
 /// Meta XR Haptics SDK</a> for Unity.
 /// </remarks>
 public static class SystemHaptics

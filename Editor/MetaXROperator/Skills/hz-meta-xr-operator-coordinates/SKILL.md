@@ -1,6 +1,6 @@
 ---
 name: hz-meta-xr-operator-coordinates
-description: Converts between Unity, OpenXR, and tracking-origin coordinates so AI agents can position the head and controllers correctly in Meta Quest and Horizon OS apps, covering tracking origin matching, Unity-to-OpenXR conversion, controller positioning, and aiming a controller ray at UI elements.
+description: Converts between Unity, OpenXR, and tracking-origin coordinates for Meta XR Operator on Meta VR and Horizon OS. Use when positioning the head or controllers at a Unity object, matching tracking origins, or aiming a controller ray at a UI element.
 allowed-tools:
   - Bash(metavr:*)
   - Bash(hzdb:*)
@@ -102,6 +102,7 @@ Use `tracking_origin.OpenXR` as `base_space`. Aim **directions** (`target_world 
 - **Smooth movement**: `duration_seconds: 1` for rotations, `1.5-2` for position+rotation, `0` for instant.
 - **Never guess positions**: always use `unity_get_world_pose` for both target and eye.
 - **Hold inputs across frames** — setting an input to 1 and immediately to 0 may be missed by `Update()`.
+- **Confirm the math visually** — after a head move or controller placement on hardware runs, pull `metavr capture screenshot` to confirm the computed pose matches what's rendered.
 
 ## Common Pitfalls
 

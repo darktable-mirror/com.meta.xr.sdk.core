@@ -14,6 +14,7 @@
         "meta.xr.ai.agentbridge.editor",
         "Oculus.VR",
         "Oculus.VR.Editor",
+        "Meta.XR.Editor.AIToolsSetup",
         "Meta.XR.Editor.Callbacks",
         "Meta.XR.Editor.RemoteContent",
         "Meta.WitAi"

@@ -23,7 +23,6 @@ using System.Linq;
 using Meta.XR.Editor.Id;
 using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Editor.UserInterface;
-using Meta.XR.Guides.Editor.SdkUpgrader;
 using UnityEditor;
 using UnityEngine;
 
@@ -35,7 +34,7 @@ namespace Meta.XR.Guides.Editor.Welcome
         public const int WindowWidth = 1024;
         public const int WindowHeight = 768;
         public const string WindowTitle = "Welcome to Meta XR SDK";
-        public const string ReleaseNotesUrl = "https://developers.meta.com/horizon/downloads/package/meta-xr-core-sdk";
+        public const string ReleaseNotesUrl = "https://developers.meta.com/vr/downloads/package/meta-xr-core-sdk";
         public const string MetaVrCliDownloadUrl = "https://github.com/meta-quest/agentic-tools#prerequisites";
         public const string MetaVrCliDocsUrl = "https://github.com/meta-quest/agentic-tools#metavr-cli-quick-reference";
 
@@ -125,7 +124,7 @@ namespace Meta.XR.Guides.Editor.Welcome
                 new("Meta VR CLI",
                     "Use Quest developer tools from your terminal or AI assistant to find documentation and assets, manage devices, and analyze performance.",
                     registryNameHint: "Meta VR CLI",
-                    isActive: () => SdkUpgraderData.GetMetaVrCliState(null) != SdkUpgraderData.MetaVrCliState.NotInstalled,
+                    isActive: () => MetaVrCli.GetState(null) != MetaVrCliState.NotInstalled,
                     activeBadgeText: "Installed", inactiveBadgeText: "Not installed",
                     activeCtaText: "View docs", inactiveCtaText: "Download",
                     activeAction: () => Application.OpenURL(MetaVrCliDocsUrl),
@@ -164,8 +163,8 @@ namespace Meta.XR.Guides.Editor.Welcome
                     activeCtaText: "Open", inactiveCtaText: "Download",
                     activeAction: () => Application.OpenURL("xrsim://"),
                     inactiveAction: () => Application.OpenURL(ExternalToolDetection.PlatformDownloadUrl(
-                        "https://developers.meta.com/horizon/downloads/package/meta-xr-simulator-mac-arm/",
-                        "https://developers.meta.com/horizon/downloads/package/meta-xr-simulator-windows/"))),
+                        "https://developers.meta.com/vr/downloads/package/meta-xr-simulator-mac-arm/",
+                        "https://developers.meta.com/vr/downloads/package/meta-xr-simulator-windows/"))),
                 new("Meta Quest Developer Hub",
                     "Manage devices, install builds, and view logs.",
                     registryNameHint: "Meta Quest Developer Hub",
@@ -181,20 +180,20 @@ namespace Meta.XR.Guides.Editor.Welcome
                         var exePath = System.IO.File.Exists(v3Exe) ? v3Exe : v2Exe;
                         ExternalToolDetection.TryOpenApp(
                             exePath,
-                            "Meta Quest Developer Hub",
-                            "https://developers.meta.com/horizon/documentation/unity/ts-odh-getting-started");
+                            ExternalToolDetection.ResolveOdhMacApp(),
+                            "https://developers.meta.com/vr/documentation/unity/ts-mqdh-getting-started/");
                     },
                     inactiveAction: () => Application.OpenURL(ExternalToolDetection.PlatformDownloadUrl(
-                        "https://developers.meta.com/horizon/downloads/package/oculus-developer-hub-mac/",
-                        "https://developers.meta.com/horizon/downloads/package/oculus-developer-hub-win/"))),
+                        "https://developers.meta.com/vr/downloads/package/oculus-developer-hub-mac/",
+                        "https://developers.meta.com/vr/downloads/package/oculus-developer-hub-win/"))),
                 new("Meta Quest Link",
                     "Connect Quest headset to PC for VR streaming.",
                     registryNameHint: "Meta Quest Link",
                     isActive: ExternalToolDetection.IsOculusLinkInstalled,
                     activeBadgeText: "Installed", inactiveBadgeText: "Not installed",
                     activeCtaText: "Open", inactiveCtaText: "Download",
-                    activeAction: () => Application.OpenURL("https://developers.meta.com/horizon/documentation/unity/unity-link/#set-up-meta-horizon-link"),
-                    inactiveAction: () => Application.OpenURL("https://developers.meta.com/horizon/documentation/unity/unity-link/#set-up-meta-horizon-link"),
+                    activeAction: () => Application.OpenURL("https://developers.meta.com/vr/documentation/unity/unity-link/#set-up-meta-horizon-link"),
+                    inactiveAction: () => Application.OpenURL("https://developers.meta.com/vr/documentation/unity/unity-link/#set-up-meta-horizon-link"),
                     windowsOnly: true),
                 new("RenderDoc",
                     "Debug and optimize graphics with frame-level analysis.",
@@ -202,20 +201,13 @@ namespace Meta.XR.Guides.Editor.Welcome
                     isActive: ExternalToolDetection.IsRenderDocInstalled,
                     activeBadgeText: "Installed", inactiveBadgeText: "Not installed",
                     activeCtaText: "Open", inactiveCtaText: "Download",
-                    activeAction: () =>
-                    {
-                        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-                        var metaForkExe = System.IO.Path.Combine(programFiles, "RenderDocForMetaQuest", "qrenderdoc.exe");
-                        var standardExe = System.IO.Path.Combine(programFiles, "RenderDoc", "qrenderdoc.exe");
-                        var exePath = System.IO.File.Exists(metaForkExe) ? metaForkExe : standardExe;
-                        ExternalToolDetection.TryOpenApp(
-                            exePath,
-                            "RenderDoc",
-                            "https://renderdoc.org");
-                    },
+                    activeAction: () => ExternalToolDetection.TryOpenApp(
+                        ExternalToolDetection.ResolveRenderDocWindowsExe(),
+                        ExternalToolDetection.ResolveRenderDocMacApp(),
+                        "https://renderdoc.org"),
                     inactiveAction: () => Application.OpenURL(ExternalToolDetection.PlatformDownloadUrl(
-                        "https://developers.meta.com/horizon/downloads/package/renderdoc-meta-fork-for-mac-installer/",
-                        "https://developers.meta.com/horizon/downloads/package/renderdoc-oculus/"))),
+                        "https://developers.meta.com/vr/downloads/package/renderdoc-meta-fork-for-mac-installer/",
+                        "https://developers.meta.com/vr/downloads/package/renderdoc-oculus/"))),
                 new("Meta Haptics Studio",
                     "Design and test haptic feedback for controllers.",
                     registryNameHint: "Meta Haptics Studio",
@@ -231,12 +223,12 @@ namespace Meta.XR.Guides.Editor.Welcome
                         var exePath = System.IO.File.Exists(standaloneExe) ? standaloneExe : odhExe;
                         ExternalToolDetection.TryOpenApp(
                             exePath,
-                            "Meta Haptics Studio",
+                            ExternalToolDetection.ResolveHapticsStudioMacApp(),
                             "https://developer.oculus.com/resources/haptics-overview/");
                     },
                     inactiveAction: () => Application.OpenURL(ExternalToolDetection.PlatformDownloadUrl(
-                        "https://developers.meta.com/horizon/downloads/package/meta-haptics-studio-macos/",
-                        "https://developers.meta.com/horizon/downloads/package/meta-haptics-studio-win/"))),
+                        "https://developers.meta.com/vr/downloads/package/meta-haptics-studio-macos/",
+                        "https://developers.meta.com/vr/downloads/package/meta-haptics-studio-win/"))),
             };
 
             internal static XrToolDef ApplyRemoteContent(

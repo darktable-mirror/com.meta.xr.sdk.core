@@ -585,7 +585,7 @@ internal static class OVRProjectSetupRenderingTasks
 #endif
 
 #if USING_URP
-            const string urpFixLink = "https://developers.meta.com/horizon/documentation/unity/dynamic-resolution-unity/#temprt-reallocation-leading-to-oom-fixed-in-unity-600001f1-and-2022315f1";
+            const string urpFixLink = "https://developers.meta.com/vr/documentation/unity/dynamic-resolution-unity/#temprt-reallocation-leading-to-oom-fixed-in-unity-600001f1-and-2022315f1";
             const string minValidUrpPackageVersionString = "14.0.9";
             const string urpPackageName = "com.unity.render-pipelines.universal";
             const string urpGit = "https://github.com/Oculus-VR/Unity-Graphics.git";

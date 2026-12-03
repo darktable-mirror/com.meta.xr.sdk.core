@@ -579,41 +579,67 @@ namespace Meta.XR.FovSimulator
 
         private void ApplyMaskParameters(Material material, bool isRight, float ipdMeters)
         {
+            bool stereo = UsesStereoOverlay;
             material.SetVector(InnerBoundsId, CreateBounds(
                 _outerFovDegrees,
                 _innerFovDegrees,
                 _bottomFovDegrees,
-                _topFovDegrees));
+                _topFovDegrees,
+                stereo));
             material.SetVector(OuterBoundsId, CreateBounds(
                 _outerOuterFrameDegrees,
                 _innerOuterFrameDegrees,
                 _bottomOuterFrameDegrees,
-                _topOuterFrameDegrees));
+                _topOuterFrameDegrees,
+                stereo));
             material.SetVector(DesignAreaBoundsId, CreateBounds(
                 DesignAreaOuterFovDegrees,
                 DesignAreaInnerFovDegrees,
                 DesignAreaBottomFovDegrees,
-                DesignAreaTopFovDegrees));
+                DesignAreaTopFovDegrees,
+                stereo));
             material.SetFloat(AlphaId, _alpha);
             material.SetFloat(CornerRadiusId, _cornerRadius);
             material.SetFloat(DrawDesignAreaGuidelineId, _drawDesignAreaGuideline ? 1f : 0f);
             material.SetFloat(EnableOuterFrameId, _outerFrameEnabled ? 1f : 0f);
 
-            float eyeOffset = ipdMeters * 0.5f * (PlaneZ / QuadDistance);
+            float eyeOffset = stereo ? ipdMeters * 0.5f * (PlaneZ / QuadDistance) : 0f;
             material.SetFloat(EyeOffsetXId, isRight ? -eyeOffset : eyeOffset);
         }
 
         private static Vector4 CreateBounds(
-            float leftDegrees,
-            float rightDegrees,
+            float outerDegrees,
+            float innerDegrees,
             float bottomDegrees,
-            float topDegrees)
+            float topDegrees,
+            bool stereo)
         {
+            float outerExtent = PlaneZ * Mathf.Tan(outerDegrees * Mathf.Deg2Rad);
+            float innerExtent = PlaneZ * Mathf.Tan(innerDegrees * Mathf.Deg2Rad);
+            if (!stereo)
+            {
+                float halfExtent = (outerExtent + innerExtent) * 0.5f;
+                outerExtent = halfExtent;
+                innerExtent = halfExtent;
+            }
             return new Vector4(
-                -PlaneZ * Mathf.Tan(leftDegrees * Mathf.Deg2Rad),
-                PlaneZ * Mathf.Tan(rightDegrees * Mathf.Deg2Rad),
+                -outerExtent,
+                innerExtent,
                 -PlaneZ * Mathf.Tan(bottomDegrees * Mathf.Deg2Rad),
                 PlaneZ * Mathf.Tan(topDegrees * Mathf.Deg2Rad));
+        }
+
+        // Keep this platform guard in sync with OVROverlay.layout.
+        private static bool UsesStereoOverlay
+        {
+            get
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                return true;
+#else
+                return false;
+#endif
+            }
         }
 
         private static float AddDefaultOuterFrameThickness(float innerDegrees) =>

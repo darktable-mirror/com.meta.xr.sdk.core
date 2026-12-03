@@ -113,7 +113,7 @@ public static partial class OVRPlugin
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM && OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
     public static readonly System.Version wrapperVersion = _versionZero;
 #else
-    public static readonly System.Version wrapperVersion = OVRP_1_209_0.version;
+    public static readonly System.Version wrapperVersion = OVRP_1_210_0.version;
 #endif
 
 #if !(OVRPLUGIN_UNSUPPORTED_PLATFORM && OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM)
@@ -8379,6 +8379,7 @@ public static partial class OVRPlugin
         // For older API versions, we need to get the metadata JSON
         string metadataJson = eventData.GetMetadata();
 
+        // ovrp_SendUnifiedEventV3 and older have no event status parameter, so eventData.result is not sent.
         if (version >= OVRP_1_114_0.version) {
             return OVRP_1_114_0.ovrp_SendUnifiedEventV3(isEssential, ProductTypeToString(productType), eventData.eventName,
                 metadataJson, eventData.project_name, eventData.entrypoint, eventData.project_guid,
@@ -9621,6 +9622,15 @@ public static partial class OVRPlugin
 
 
     public static OVRHandSkeletonVersion HandSkeletonVersion { get; private set; } = OVRHandSkeletonVersion.OVR;
+
+    // The native skeleton version goes back to its default with each new XR session, but without a
+    // domain reload this cache would still hold the last session's value, and OVRManager only calls
+    // SetHandSkeletonVersion when the cache differs from the requested version.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetHandSkeletonVersion()
+    {
+        HandSkeletonVersion = OVRHandSkeletonVersion.OVR;
+    }
 
     private static Quaternion LeftBoneRotator = Quaternion.AngleAxis(180f, Vector3.right) * Quaternion.AngleAxis(270f, Vector3.up);
     private static Quaternion RightBoneRotator = Quaternion.AngleAxis(270f, Vector3.up);

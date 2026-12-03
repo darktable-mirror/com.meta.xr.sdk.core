@@ -61,7 +61,7 @@ namespace Meta.XR.Editor.ToolingSupport
         public delegate (string prefix, string linkText, Action<Origins> onClick) EnablementLinkDelegate();
 
         // Provides one or more status badges shown under the description, each with its own text
-        // and color (e.g. the Project setup tool's red "{n} outstanding issues" and amber
+        // and color (e.g. the Project Setup Tool's red "{n} outstanding issues" and amber
         // "{n} manually fixable items"). When set, this takes precedence over InfoTextDelegate.
         public delegate System.Collections.Generic.IReadOnlyList<(string text, Color? color)> StatusBadgesDelegate();
 
@@ -324,7 +324,7 @@ namespace Meta.XR.Editor.ToolingSupport
                         "Meta Quest Developer Hub is not installed on this machine.", "Get Meta Quest Developer Hub", "Cancel"))
                 {
                     Application.OpenURL(
-                        "https://developers.meta.com/horizon/documentation/unity/ts-odh-getting-started/");
+                        "https://developers.meta.com/vr/documentation/unity/ts-mqdh-getting-started/");
                 }
             }
         }

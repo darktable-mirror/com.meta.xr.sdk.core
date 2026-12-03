@@ -135,6 +135,14 @@ namespace Meta.XR.ImmersiveDebugger.Utils
         // Utility methods used for register handle directly, used by DebugInspectorManager
         internal void RegisterHandle(InstanceHandle handle)
         {
+            // Type is the dictionary key, and a handle for a component that no longer resolves comes
+            // through as default(InstanceHandle) with a null Type. Dictionary throws on a null key, so
+            // guard here rather than at every call site.
+            if (handle.Type == null)
+            {
+                return;
+            }
+
             RegisterClassType(handle.Type);
 
             if (CacheData.TryGetValue(handle.Type, out var handles))
@@ -145,6 +153,14 @@ namespace Meta.XR.ImmersiveDebugger.Utils
 
         internal void UnregisterHandle(InstanceHandle handle)
         {
+            // A handle with no Type was never registered, so there is nothing to remove — and looking
+            // it up would throw ArgumentNullException and abort the caller's cleanup loop partway,
+            // leaving the entries it had not reached yet stranded in the debugger UI.
+            if (handle.Type == null)
+            {
+                return;
+            }
+
             if (CacheData.TryGetValue(handle.Type, out var handles))
             {
                 handles.Remove(handle);

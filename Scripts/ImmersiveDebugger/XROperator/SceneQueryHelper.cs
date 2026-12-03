@@ -28,6 +28,7 @@ using System.Reflection;
 using System.Text;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using Meta.XR.Compat;
 
 namespace Meta.XR.ImmersiveDebugger.XROperator
 {
@@ -48,7 +49,7 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
         private const long MaxOperationTimeMs = 4000;
 
         // -----------------------------------------------------------------
-        // Instance ID cache
+        // Object ID cache (EntityId on 6000.4+, InstanceId on older)
         // -----------------------------------------------------------------
 
         private static readonly Dictionary<long, WeakReference<GameObject>> _cache =
@@ -61,7 +62,8 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
         /// <c>long</c>: the <c>EntityId</c>-to-<c>int</c> cast is deprecated alongside
         /// <c>GetInstanceID()</c> itself. The guard is 6000.4 rather than 6000.5 because
         /// <c>GetInstanceID()</c> is already deprecated there, and 6000.4 is the first version
-        /// exposing <c>EntityId.ToULong</c>.
+        /// exposing <c>EntityId.ToULong</c>. Versions before 6000.4 continue to use
+        /// <c>GetInstanceID()</c>.
         /// </remarks>
         internal static long GetObjectId(UnityEngine.Object obj)
         {
@@ -106,13 +108,13 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
         // -----------------------------------------------------------------
 
         /// <summary>
-        /// Find a GameObject by its Unity instance ID. Checks cache first,
-        /// then falls back to full scene traversal.
+        /// Find a GameObject by its Unity object ID (EntityId on 6000.4+, InstanceId on older).
+        /// Checks cache first, then falls back to full scene traversal.
         /// </summary>
-        public static GameObject FindGameObjectById(long instanceId)
+        public static GameObject FindGameObjectById(long objectId)
         {
             // Check cache first
-            if (_cache.TryGetValue(instanceId, out var weakRef) &&
+            if (_cache.TryGetValue(objectId, out var weakRef) &&
                 weakRef.TryGetTarget(out var cached) && cached != null)
             {
                 return cached;
@@ -126,7 +128,7 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
 
                 foreach (var root in scene.GetRootGameObjects())
                 {
-                    var result = FindByIdRecursive(root, instanceId);
+                    var result = FindByIdRecursive(root, objectId);
                     if (result != null)
                     {
                         CacheObject(result);
@@ -135,18 +137,18 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
                 }
             }
             // Remove stale entry if it existed
-            _cache.Remove(instanceId);
+            _cache.Remove(objectId);
             return null;
         }
 
-        private static GameObject FindByIdRecursive(GameObject obj, long instanceId)
+        private static GameObject FindByIdRecursive(GameObject obj, long objectId)
         {
-            if (GetObjectId(obj) == instanceId)
+            if (GetObjectId(obj) == objectId)
                 return obj;
 
             foreach (Transform child in obj.transform)
             {
-                var result = FindByIdRecursive(child.gameObject, instanceId);
+                var result = FindByIdRecursive(child.gameObject, objectId);
                 if (result != null) return result;
             }
             return null;
@@ -438,7 +440,7 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
             if (direct != null) return direct;
 
             // Full-name match in each loaded assembly.
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var asm in OVRUnityObjectCompat.GetLoadedAssemblies())
             {
                 var t = asm.GetType(typeName, false, true);
                 if (t != null) return t;
@@ -452,7 +454,7 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
             if (dot >= 0) simple = simple.Substring(dot + 1);
 
             Type match = null;
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var asm in OVRUnityObjectCompat.GetLoadedAssemblies())
             {
                 Type[] types;
                 try { types = asm.GetTypes(); }
@@ -719,22 +721,22 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
         }
 
         /// <summary>
-        /// Resolve a scene object passed by its GameObject instance ID (the same ID returned by
-        /// unity_search_game_objects) to a live <see cref="UnityEngine.Object"/> assignable to
-        /// <paramref name="targetType"/>. Enables passing objects as method/property arguments. For a
-        /// component-typed parameter, the component of that type on the GameObject is returned.
+        /// Resolve a scene object passed by its GameObject ID (EntityId as long, formerly instance ID)
+        /// – the same ID returned by unity_search_game_objects – to a live <see cref="UnityEngine.Object"/>
+        /// assignable to <paramref name="targetType"/>. Enables passing objects as method/property arguments.
+        /// For a component-typed parameter, the component of that type on the GameObject is returned.
         /// Throws <see cref="FormatException"/> if the value is not an integer ID, no GameObject with
         /// that ID is loaded, or the GameObject cannot satisfy <paramref name="targetType"/>.
         /// </summary>
         public static UnityEngine.Object ResolveObjectArgument(string value, Type targetType)
         {
-            if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int instanceId))
+            if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long objectId))
                 throw new FormatException(
-                    $"Expected an integer instance ID for the {targetType.Name} argument, got '{value}'.");
+                    $"Expected an integer object ID (EntityId) for the {targetType.Name} argument, got '{value}'.");
 
-            var go = FindGameObjectById(instanceId);
+            var go = FindGameObjectById(objectId);
             if (go == null)
-                throw new FormatException($"No loaded GameObject has instance ID {instanceId}.");
+                throw new FormatException($"No loaded GameObject has object ID {objectId}.");
 
             if (targetType.IsInstanceOfType(go))
                 return go;
@@ -748,7 +750,7 @@ namespace Meta.XR.ImmersiveDebugger.XROperator
             }
 
             throw new FormatException(
-                $"GameObject with instance ID {instanceId} has no {targetType.Name} to pass as the argument.");
+                $"GameObject with object ID {objectId} has no {targetType.Name} to pass as the argument.");
         }
 
         // -----------------------------------------------------------------

@@ -106,20 +106,10 @@ namespace Meta.XR.Editor
         private int _scrollRestoreGeneration;
 
         // Reset at the start of each BuildUI; NextStepLabel increments it so step numbering
-        // stays gap-free when the Windows-only firewall step is skipped on macOS.
+        // stays gap-free when the skills step has nothing to show.
         private int _stepCounter;
         private long _openedAtMs;
         private Origins _pendingOrigin = Origins.Unknown;
-
-        private void OnFirewallStatusChanged()
-        {
-            if (_model == null)
-            {
-                return;
-            }
-            _model.SyncFirewallState();
-            BuildUI();
-        }
 
         private void OnProviderStateChanged()
         {
@@ -175,11 +165,11 @@ namespace Meta.XR.Editor
 
         private void OnDisable()
         {
-            WindowsFirewallUtility.StatusChanged -= OnFirewallStatusChanged;
             AIToolsSetupModel.ProviderStateChanged -= OnProviderStateChanged;
             AgentBridgeSettings.Activated -= OnAgentBridgeEnabledChanged;
             AgentBridgeSettings.Deactivated -= OnAgentBridgeEnabledChanged;
             AgentBridgeSettings.SelectedServiceChanged -= OnSelectedServiceChangedExternally;
+            AIToolsSetupModel.AgentBridgeReverseChanged -= RequestRebuild;
             var elapsed = (System.Diagnostics.Stopwatch.GetTimestamp() - _openedAtMs)
                 * 1000 / System.Diagnostics.Stopwatch.Frequency;
             var completedAll = _model != null && _model.IsFullSetupComplete;
@@ -246,18 +236,13 @@ namespace Meta.XR.Editor
 
         private void CreateGUI()
         {
-            // Ensure service registry is populated so Step 2 can render the service
-            // selector and commands even before the bridge is enabled.
+            // Ensure service registry is populated so the service selector and the install
+            // step's commands can render even before the bridge is enabled.
             AIServiceRegistry.Initialize();
 
             titleContent = new GUIContent(AIToolsSetupStrings.Header.WindowTitle);
             _model = new AIToolsSetupModel();
-            _model.SetStateChangedCallback(BuildUI);
-
-            // Keep the firewall sub-step live when the rule changes outside this window (e.g. the
-            // Meta/Internal debug menu or the preferences panel). Unsubscribe-then-subscribe is idempotent.
-            WindowsFirewallUtility.StatusChanged -= OnFirewallStatusChanged;
-            WindowsFirewallUtility.StatusChanged += OnFirewallStatusChanged;
+            _model.SetStateChangedCallback(RequestRebuild);
 
             // Providers detect some prerequisites asynchronously (e.g. the Meta VR CLI's
             // `tools info` probe); re-derive when one lands. Unsubscribe-then-subscribe is idempotent.
@@ -275,6 +260,8 @@ namespace Meta.XR.Editor
             // preferences popup). Unsubscribe-then-subscribe is idempotent.
             AgentBridgeSettings.SelectedServiceChanged -= OnSelectedServiceChangedExternally;
             AgentBridgeSettings.SelectedServiceChanged += OnSelectedServiceChangedExternally;
+            AIToolsSetupModel.AgentBridgeReverseChanged -= RequestRebuild;
+            AIToolsSetupModel.AgentBridgeReverseChanged += RequestRebuild;
             AIToolsSetupTelemetry.ActiveModel = _model;
             _openedAtMs = System.Diagnostics.Stopwatch.GetTimestamp();
             AIToolsSetupTelemetry.EnsureSessionId();
@@ -287,6 +274,22 @@ namespace Meta.XR.Editor
             rootVisualElement.schedule.Execute(BuildUI);
             rootVisualElement.schedule.Execute(() => _ = _model.VerifyConnectionAsync(silent: true));
             rootVisualElement.schedule.Execute(() => _ = _model.CheckSelectedServiceInstalledAsync());
+        }
+
+        /// <summary>
+        /// The rebuild callback handed to the model and to every provider. Providers rebuild from
+        /// async continuations (a catalog download, an install), which can settle after the window
+        /// has been closed — <c>this == null</c> once the native side is destroyed, and rebuilding
+        /// then would mutate a torn-down visual tree.
+        /// </summary>
+        private void RequestRebuild()
+        {
+            if (this == null)
+            {
+                return;
+            }
+
+            BuildUI();
         }
 
         private void BuildUI()
@@ -328,12 +331,8 @@ namespace Meta.XR.Editor
             AddHeader(container);
             AddDivider(container);
             AddSelectServiceStep(container);
-            AddInstallAndSetupStep(container);
-            if (AIToolsSetupModel.IsWindows())
-            {
-                AddFirewallStep(container);
-            }
             AddSkillsStep(container);
+            AddInstallAndSetupStep(container);
             AddProjectSetupStep(container);
             AddDivider(container);
             AddAdvancedSettingsSection(container);
@@ -407,7 +406,7 @@ namespace Meta.XR.Editor
             container.Add(resourcesRow);
         }
 
-        // --- Step 1: Select your service provider ---
+        // --- Select your service provider ---
 
         private void AddSelectServiceStep(VisualElement container)
         {
@@ -436,7 +435,34 @@ namespace Meta.XR.Editor
             container.Add(stepTitle);
         }
 
-        // --- Step 2: Install and set up AI tools (two product columns) ---
+        // --- Install project-level skills ---
+
+        private void AddSkillsStep(VisualElement container)
+        {
+            var sections = new List<VisualElement>();
+            foreach (var provider in AIToolsSetupRegistry.GetProvidersSorted())
+            {
+                var section = provider.BuildSkillsSection(RequestRebuild);
+                if (section != null)
+                    sections.Add(section);
+            }
+
+            if (sections.Count == 0)
+                return;
+
+            AddStepTitle(container, AIToolsSetupStrings.Steps.InstallSkills);
+
+            for (var i = 0; i < sections.Count; i++)
+            {
+                if (i > 0)
+                    AddDivider(container);
+                container.Add(sections[i]);
+            }
+
+            AddSpacer(container, RLDSConstants.Spacing.SizeLG);
+        }
+
+        // --- Install and set up AI tools (two product columns) ---
 
         private void AddInstallAndSetupStep(VisualElement container)
         {
@@ -538,7 +564,7 @@ namespace Meta.XR.Editor
             }
 
             // Activate: provider-specific (MetaXROperator OpenXR layer) at the bottom of the column.
-            var activate = provider.BuildActivateSection(BuildUI);
+            var activate = provider.BuildActivateSection(RequestRebuild);
             if (activate != null)
             {
                 AddCardDivider(card);
@@ -574,11 +600,11 @@ namespace Meta.XR.Editor
 
             var bridgeState = _model.Step1BridgeState;
             AddColumnInstallControl(card, bridgeState, _model.Step1BridgeError,
-                installText: AIToolsSetupStrings.Buttons.InstallBridge,
-                installingText: AIToolsSetupStrings.Processing.Installing,
-                installedText: AIToolsSetupStrings.ConnectionStatus.BridgeInstalled,
-                notInstalledText: AIToolsSetupStrings.ConnectionStatus.BridgeNotInstalled,
-                onInstall: () => _model.InstallBridgeAsync());
+                installText: AIToolsSetupStrings.Buttons.EnableBridge,
+                installingText: AIToolsSetupStrings.Processing.EnablingBridge,
+                installedText: AIToolsSetupStrings.ConnectionStatus.BridgeEnabled,
+                notInstalledText: AIToolsSetupStrings.ConnectionStatus.BridgeNotEnabled,
+                onInstall: () => _model.EnableBridge());
 
             // No MCP registration here: the AI Agent Bridge lets Unity's editor tools call the local
             // AI agent; it does not register an MCP server. (The editor-tools MCP is internal-only.)
@@ -593,6 +619,17 @@ namespace Meta.XR.Editor
                 AIToolsSetupStrings.Device.ReverseButton,
                 AIToolsSetupStrings.Device.Reversing,
                 RunDeviceAction(_model.EnsureAgentBridgeReverseAsync));
+
+            AddCardDivider(card);
+
+            var advancedBtn = new UnityEngine.UIElements.Button(
+                () => SettingsService.OpenUserPreferences(SettingsPath))
+            {
+                text = AIToolsSetupStrings.Buttons.BridgeAdvancedSettings
+            };
+            advancedBtn.AddToClassList(RLDSConstants.Button.SecondarySmall);
+            advancedBtn.style.alignSelf = Align.FlexStart;
+            card.Add(advancedBtn);
 
             return card;
         }
@@ -1078,82 +1115,7 @@ namespace Meta.XR.Editor
             return row;
         }
 
-        // --- Step 3 (Windows only): Allow local network connections (Windows Firewall) ---
-
-        private void AddFirewallStep(VisualElement container)
-        {
-            AddStepTitle(container, AIToolsSetupStrings.Steps.ConfigureFirewall);
-
-            var card = MakeProductCard(grow: false);
-
-            var heading = new Label(AIToolsSetupStrings.SubSteps.ConfigureFirewall);
-            heading.AddToClassList(RLDSConstants.Typography.Body2SmallLabel);
-            heading.style.marginBottom = RLDSConstants.Spacing.Size2XS;
-            card.Add(heading);
-
-            var desc = new Label(AIToolsSetupStrings.Firewall.Description);
-            desc.AddToClassList(RLDSConstants.Typography.Body2SupportingText);
-            desc.style.whiteSpace = WhiteSpace.Normal;
-            desc.style.marginBottom = RLDSConstants.Spacing.SizeSM;
-            card.Add(desc);
-
-            switch (_model.FirewallState)
-            {
-                case StepState.Incomplete:
-                    var configureBtn = new UnityEngine.UIElements.Button(() => _ = _model.EnsureFirewallAsync())
-                    {
-                        text = AIToolsSetupStrings.Firewall.ConfigureButton
-                    };
-                    configureBtn.AddToClassList(RLDSConstants.Button.SecondarySmall);
-                    configureBtn.style.alignSelf = Align.FlexStart;
-                    card.Add(configureBtn);
-                    break;
-
-                case StepState.Processing:
-                    AddConnectionStatus(card,
-                        AIToolsSetupStrings.Firewall.Configuring,
-                        StepState.Processing);
-                    break;
-
-                case StepState.Complete:
-                    AddConnectionStatus(card,
-                        AIToolsSetupStrings.Firewall.Configured,
-                        StepState.Complete);
-                    break;
-
-                case StepState.Error:
-                    AddConnectionStatus(card,
-                        _model.FirewallError ?? AIToolsSetupStrings.Firewall.NotConfigured,
-                        StepState.Error,
-                        onRetry: () => _ = _model.EnsureFirewallAsync());
-                    break;
-            }
-
-            container.Add(card);
-            AddSpacer(container, RLDSConstants.Spacing.SizeLG);
-        }
-
-        // --- Step 3/4: Install project-level skills ---
-
-        private void AddSkillsStep(VisualElement container)
-        {
-            VisualElement skills = null;
-            foreach (var provider in AIToolsSetupRegistry.GetProvidersSorted())
-            {
-                skills = provider.BuildSkillsSection(BuildUI);
-                if (skills != null)
-                    break;
-            }
-
-            if (skills == null)
-                return;
-
-            AddStepTitle(container, AIToolsSetupStrings.Steps.InstallSkills);
-            container.Add(skills);
-            AddSpacer(container, RLDSConstants.Spacing.SizeSM);
-        }
-
-        // --- Final step: Review Project Setup Tool ---
+        // --- Review Project Setup Tool ---
 
         private void AddProjectSetupStep(VisualElement container)
         {
@@ -1410,24 +1372,14 @@ namespace Meta.XR.Editor
             // Provider advanced settings
             foreach (var provider in AIToolsSetupRegistry.GetProvidersSorted())
             {
-                var section = provider.BuildAdvancedSettings(BuildUI);
+                var section = provider.BuildAdvancedSettings(RequestRebuild);
                 if (section != null)
                 {
+                    if (advancedContainer.childCount > 0)
+                        AddDivider(advancedContainer);
                     advancedContainer.Add(section);
-                    AddDivider(advancedContainer);
                 }
             }
-
-            var openPrefsBtn = new UnityEngine.UIElements.Button(() =>
-            {
-                SettingsService.OpenUserPreferences(SettingsPath);
-            })
-            {
-                text = "Open Preferences"
-            };
-            openPrefsBtn.AddToClassList(RLDSConstants.Button.TertiarySmall);
-            openPrefsBtn.style.alignSelf = Align.FlexStart;
-            advancedContainer.Add(openPrefsBtn);
         }
 
         // --- Utilities ---
